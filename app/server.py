@@ -127,7 +127,7 @@ df -Pk / 2>/dev/null | awk 'NR==2{print $3}'
 echo "===DISK_AVAIL==="
 df -Pk / 2>/dev/null | awk 'NR==2{print $4}'
 echo "===DISK==="
-timeout 15 du -x -k --max-depth=1 / 2>/dev/null | awk '$2 != "/"' | sort -nr | head -n 12
+timeout 15 du -x -k --max-depth=2 / 2>/dev/null | awk '$2 != "/"' | sort -nr
 """
 
 
@@ -1199,6 +1199,7 @@ def get_server_insights(server: dict, force: bool = False) -> dict:
         cpu: list[dict] = []
         mem: list[dict] = []
         disk: list[dict] = []
+        disk_entries: list[dict] = []
         cpu_count: int | None = None
         disk_total_kb: int | None = None
         disk_used_kb: int | None = None
@@ -1272,7 +1273,7 @@ def get_server_insights(server: dict, force: bool = False) -> dict:
                     size_kb = int(parts[0])
                 except ValueError:
                     continue
-                disk.append({
+                disk_entries.append({
                     "path": parts[1].strip(),
                     "size_mb": round(size_kb / 1024.0, 1),
                     "size_kb": size_kb,
@@ -1282,6 +1283,41 @@ def get_server_insights(server: dict, force: bool = False) -> dict:
         for item in cpu:
             item["cpu_share_pct"] = round(min(100.0, item["cpu_pct"] / cores), 1)
         cpu.sort(key=lambda x: x["cpu_pct"], reverse=True)
+        # du reports depth-1 directories plus depth-2 entries. Keep the top
+        # level directories and annotate each with its largest direct child.
+        top_dirs: dict[str, dict] = {}
+        top_children: dict[str, dict] = {}
+        for item in disk_entries:
+            path = item["path"]
+            if not path.startswith("/"):
+                continue
+            rel = path.lstrip("/").rstrip("/")
+            if not rel:
+                continue
+            parts = rel.split("/")
+            if len(parts) == 1:
+                top_dirs[path] = item
+            elif len(parts) == 2:
+                parent = "/" + parts[0]
+                prev = top_children.get(parent)
+                if prev is None or item["size_kb"] > prev["size_kb"]:
+                    top_children[parent] = item
+        for path, item in top_dirs.items():
+            child = top_children.get(path)
+            if child:
+                parent_size = item["size_kb"]
+                item["top_child"] = {
+                    "path": child["path"],
+                    "size_mb": child["size_mb"],
+                    "size_kb": child["size_kb"],
+                    "pct_of_parent": (
+                        round(child["size_kb"] / parent_size * 100, 1)
+                        if parent_size > 0 else None
+                    ),
+                }
+            else:
+                item["top_child"] = None
+        disk = sorted(top_dirs.values(), key=lambda x: x["size_kb"], reverse=True)
         if disk_total_kb:
             for item in disk:
                 item["pct"] = round(item["size_kb"] / disk_total_kb * 100, 1)

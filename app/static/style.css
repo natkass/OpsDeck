@@ -1190,6 +1190,7 @@ input[type="file"].input::file-selector-button {
   white-space: nowrap;
   margin-top: 1px;
 }
+.consumer-sub.consumer-top { color: var(--info-text); }
 .consumer-bar-track {
   height: 3px;
   border-radius: 999px;

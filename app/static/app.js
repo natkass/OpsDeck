@@ -2132,12 +2132,25 @@ function renderConsumerList(container, items, kind) {
       const titleParts = [item.path, sizeLabel, `${pct}% of /`];
       if (usedShareLabel) titleParts.push(usedShareLabel);
       if (totalKb > 0) titleParts.push(`${formatMb(totalKb / 1024)} total`);
+      const topChild = item.top_child && item.top_child.path ? item.top_child : null;
+      let topChildHtml = '';
+      if (topChild) {
+        const childSize = formatMb(topChild.size_mb);
+        const childPct = Number(topChild.pct_of_parent);
+        const childPctLabel = Number.isFinite(childPct)
+          ? ` (${childPct.toFixed(childPct >= 10 ? 0 : 1)}% of ${item.path})`
+          : '';
+        const childSummary = `${childSize}${childPctLabel}`;
+        titleParts.push(`top consumer ${topChild.path} · ${childSummary}`);
+        topChildHtml = `<div class="consumer-sub consumer-top">top consumer: <span class="mono">${esc(topChild.path)}</span> · ${esc(childSummary)}</div>`;
+      }
       return `
         <div class="consumer-row" title="${esc(titleParts.join(' · '))}">
           <span class="consumer-rank">${i + 1}</span>
           <div class="consumer-main">
             <div class="consumer-name mono">${esc(item.path)}</div>
             <div class="consumer-sub">${esc(subParts.join(' · '))}</div>
+            ${topChildHtml}
             <div class="consumer-bar-track"><div class="consumer-bar-fill disk" style="width:${consumerBarPct(pct).toFixed(1)}%"></div></div>
           </div>
           <span class="consumer-val">${esc(pct)}%</span>
