@@ -1,0 +1,38 @@
+# Example OpsDeck server inventory.
+# Copy this file to inventory/servers.yaml and replace the entries with your own
+# servers. Your real inventory/servers.yaml is git-ignored and never published.
+#
+# Fields:
+#   id          unique alias/API id (required)
+#   label       display name (optional; defaults to id)
+#   group       sidebar group (optional; defaults to "Servers")
+#   host        hostname or IP address (required)
+#   port        SSH port (optional; defaults to 22)
+#   user        SSH username (optional; defaults to your local user)
+#   proxy_jump  optional ProxyJump alias or user@host[:port]
+#   identity    optional path to a private key
+#   certificate optional path to an SSH certificate
+#   note        optional free-form note shown in the UI
+servers:
+  - id: web-01
+    label: Web 01
+    group: Production
+    host: 10.0.0.11
+    port: 22
+    user: deploy
+
+  - id: db-01
+    label: Primary Database
+    group: Data
+    host: 10.0.0.21
+    port: 22
+    user: postgres
+    proxy_jump: jump-host
+
+  - id: staging-01
+    label: Staging 01
+    group: Staging
+    host: 10.0.0.31
+    port: 22
+    user: ubuntu
+    note: Example staging host.

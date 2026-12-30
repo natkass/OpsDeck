@@ -1,0 +1,50 @@
+name: opsdeck
+
+services:
+  opsdeck:
+    build:
+      context: .
+      args:
+        UID: ${OPSDECK_UID:-1000}
+        GID: ${OPSDECK_GID:-1000}
+    image: opsdeck:latest
+    container_name: opsdeck
+    restart: unless-stopped
+    ports:
+      - "${OPSDECK_PUBLISH_PORT:-8787}:8787"
+    environment:
+      OPSDECK_HOST: 0.0.0.0
+      OPSDECK_PORT: "8787"
+      OPSDECK_COOKIE_SECURE: "${OPSDECK_COOKIE_SECURE:-0}"
+      # Optional SMTP overrides; empty values are ignored and the settings in
+      # inventory/auth_settings.yaml are used instead.
+      OPSDECK_SMTP_HOST: "${OPSDECK_SMTP_HOST:-}"
+      OPSDECK_SMTP_PORT: "${OPSDECK_SMTP_PORT:-}"
+      OPSDECK_SMTP_USER: "${OPSDECK_SMTP_USER:-}"
+      OPSDECK_SMTP_PASSWORD: "${OPSDECK_SMTP_PASSWORD:-}"
+      OPSDECK_SMTP_SECURITY: "${OPSDECK_SMTP_SECURITY:-}"
+      OPSDECK_SMTP_FROM: "${OPSDECK_SMTP_FROM:-}"
+      OPSDECK_PUBLIC_URL: "${OPSDECK_PUBLIC_URL:-}"
+    volumes:
+      # Persistent state: servers.yaml, ssh_config, auth DB, SMTP settings.
+      - ./inventory:/app/inventory
+      # Host SSH keys are mounted read-only and copied into a tmpfs at start,
+      # so the host ~/.ssh (and its config) is never modified.
+      - "${HOME}/.ssh:/host-ssh:ro"
+      # Optional: forward the host ssh-agent instead of mounting key files.
+      # - "${SSH_AUTH_SOCK}:/run/ssh-agent.sock"
+      # Optional: mount a trusted known_hosts if the host one is not enough.
+      # - "${HOME}/.ssh/known_hosts:/host-ssh/known_hosts:ro"
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+      - /home/opsdeck/.ssh:size=32m,mode=0700,uid=${OPSDECK_UID:-1000},gid=${OPSDECK_GID:-1000}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

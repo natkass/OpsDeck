@@ -1,0 +1,675 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpsDeck — Local Server Dashboard</title>
+  <script src="/theme-init.js"></script>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="authScreen" class="auth-screen hidden">
+    <div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="authBrandName">
+      <button id="authThemeToggle" class="btn btn-ghost btn-sm auth-theme-toggle" type="button" title="Switch to light theme">
+        <span id="authThemeIcon" class="theme-icon">☀</span>
+        <span id="authThemeLabel">Light mode</span>
+      </button>
+      <div class="auth-brand">
+        <div class="brand-mark">OD</div>
+        <div>
+          <div class="brand-name" id="authBrandName">OpsDeck</div>
+          <div class="brand-sub">Permission-based SSH operations dashboard</div>
+        </div>
+      </div>
+
+      <section id="setupPanel" class="auth-panel hidden">
+        <h2>Create the administrator account</h2>
+        <p class="auth-lead">This is the first run. The account you create here is the OpsDeck administrator and can configure email, roles, users and servers.</p>
+        <form id="setupForm" class="auth-form" autocomplete="off">
+          <div class="form-field"><label for="setupName">Full name</label><input id="setupName" class="input" required maxlength="120" placeholder="Systems Administrator"></div>
+          <div class="form-field"><label for="setupEmail">Email address</label><input id="setupEmail" class="input" type="email" required maxlength="254" placeholder="admin@example.com"></div>
+          <div class="form-field"><label for="setupPassword">Password (min 8 chars, letters + numbers)</label><input id="setupPassword" class="input" type="password" required minlength="8" autocomplete="new-password"></div>
+          <div class="form-field"><label for="setupConfirm">Confirm password</label><input id="setupConfirm" class="input" type="password" required minlength="8" autocomplete="new-password"></div>
+          <div class="form-field">
+            <label for="setupKey">SSH public key (optional, can be added later)</label>
+            <textarea id="setupKey" class="input mono" rows="3" spellcheck="false" placeholder="ssh-ed25519 AAAA... admin@laptop"></textarea>
+          </div>
+          <div id="setupError" class="status-line err"></div>
+          <button id="setupSubmitBtn" class="btn btn-primary btn-block" type="submit">Create administrator</button>
+        </form>
+      </section>
+
+      <section id="loginPanel" class="auth-panel hidden">
+        <h2>Sign in</h2>
+        <p class="auth-lead">Use your OpsDeck email and password. We will email you a 6-digit verification code.</p>
+        <form id="loginForm" class="auth-form" autocomplete="off">
+          <div class="form-field"><label for="loginEmail">Email address</label><input id="loginEmail" class="input" type="email" required maxlength="254" autocomplete="username" placeholder="you@example.com"></div>
+          <div class="form-field"><label for="loginPassword">Password</label><input id="loginPassword" class="input" type="password" required autocomplete="current-password"></div>
+          <div id="loginError" class="status-line err"></div>
+          <button id="loginSubmitBtn" class="btn btn-primary btn-block" type="submit">Continue</button>
+        </form>
+        <div class="auth-switch">New here? <button id="goSignupBtn" class="link-btn" type="button">Create an account</button></div>
+      </section>
+
+      <section id="loginOtpPanel" class="auth-panel hidden">
+        <h2>Check your email</h2>
+        <p class="auth-lead">Enter the 6-digit code sent to <span id="loginOtpEmail" class="mono"></span>.</p>
+        <div id="loginOtpNotice" class="auth-notice hidden"></div>
+        <form id="loginOtpForm" class="auth-form" autocomplete="off">
+          <div class="form-field"><label for="loginOtpCode">Verification code</label><input id="loginOtpCode" class="input mono otp-input" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required placeholder="000000"></div>
+          <div id="loginOtpError" class="status-line err"></div>
+          <button id="loginOtpSubmitBtn" class="btn btn-primary btn-block" type="submit">Verify and sign in</button>
+        </form>
+        <div class="auth-row-actions">
+          <button id="loginResendBtn" class="link-btn" type="button">Resend code</button>
+          <button id="loginBackBtn" class="link-btn" type="button">Use a different account</button>
+        </div>
+      </section>
+
+      <section id="signupPanel" class="auth-panel hidden">
+        <h2>Create an account</h2>
+        <p class="auth-lead">Sign up with your SSH public key. After you verify your email, an administrator must approve your account and grant server access; your key is then installed on those servers automatically.</p>
+        <form id="signupForm" class="auth-form" autocomplete="off">
+          <div class="form-field"><label for="signupName">Full name</label><input id="signupName" class="input" required maxlength="120"></div>
+          <div class="form-field"><label for="signupEmail">Email address</label><input id="signupEmail" class="input" type="email" required maxlength="254" autocomplete="username" placeholder="you@example.com"></div>
+          <div class="form-field"><label for="signupPassword">Password (min 8 chars, letters + numbers)</label><input id="signupPassword" class="input" type="password" required minlength="8" autocomplete="new-password"></div>
+          <div class="form-field"><label for="signupConfirm">Confirm password</label><input id="signupConfirm" class="input" type="password" required minlength="8" autocomplete="new-password"></div>
+          <div class="form-field">
+            <label for="signupKey">SSH public key *</label>
+            <textarea id="signupKey" class="input mono" rows="3" required spellcheck="false" placeholder="ssh-ed25519 AAAA... you@laptop"></textarea>
+          </div>
+          <div id="signupError" class="status-line err"></div>
+          <button id="signupSubmitBtn" class="btn btn-primary btn-block" type="submit">Create account</button>
+        </form>
+        <div class="auth-switch">Already have an account? <button id="goLoginBtn" class="link-btn" type="button">Sign in</button></div>
+      </section>
+
+      <section id="signupOtpPanel" class="auth-panel hidden">
+        <h2>Verify your email</h2>
+        <p class="auth-lead">Enter the 6-digit code sent to <span id="signupOtpEmail" class="mono"></span> to finish creating your account.</p>
+        <div id="signupOtpNotice" class="auth-notice hidden"></div>
+        <form id="signupOtpForm" class="auth-form" autocomplete="off">
+          <div class="form-field"><label for="signupOtpCode">Verification code</label><input id="signupOtpCode" class="input mono otp-input" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required placeholder="000000"></div>
+          <div id="signupOtpError" class="status-line err"></div>
+          <button id="signupOtpSubmitBtn" class="btn btn-primary btn-block" type="submit">Verify email</button>
+        </form>
+        <div class="auth-row-actions">
+          <button id="signupResendBtn" class="link-btn" type="button">Resend code</button>
+          <button id="signupBackBtn" class="link-btn" type="button">Back to sign in</button>
+        </div>
+      </section>
+
+      <section id="signupPendingPanel" class="auth-panel hidden">
+        <h2>Account ready for approval</h2>
+        <p class="auth-lead">Your email is verified. An administrator now needs to approve your account, assign a role and grant server access. You will receive access as soon as that is done — your SSH key will be installed on the servers you are allowed to use.</p>
+        <button id="signupPendingLoginBtn" class="btn btn-primary btn-block" type="button">Back to sign in</button>
+      </section>
+
+      <section id="forcePasswordPanel" class="auth-panel hidden">
+        <h2>Change your password</h2>
+        <p class="auth-lead">This is your first sign-in with a temporary or self-chosen password. Choose a new password before continuing to OpsDeck.</p>
+        <form id="forcePasswordForm" class="auth-form" autocomplete="off">
+          <div class="form-field"><label for="forceCurrent">Current password</label><input id="forceCurrent" class="input" type="password" required autocomplete="current-password"></div>
+          <div class="form-field"><label for="forceNew">New password (min 8 chars, letters + numbers)</label><input id="forceNew" class="input" type="password" required minlength="8" autocomplete="new-password"></div>
+          <div class="form-field"><label for="forceConfirm">Confirm new password</label><input id="forceConfirm" class="input" type="password" required minlength="8" autocomplete="new-password"></div>
+          <div id="forcePasswordError" class="status-line err"></div>
+          <button id="forcePasswordBtn" class="btn btn-primary btn-block" type="submit">Save new password &amp; continue</button>
+        </form>
+        <div class="auth-row-actions"><button id="forceLogoutBtn" class="link-btn" type="button">Sign out</button></div>
+      </section>
+    </div>
+  </div>
+
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">OD</div>
+        <div>
+          <div class="brand-name">OpsDeck</div>
+          <div class="brand-sub">SSH operations · RBAC control plane</div>
+        </div>
+      </div>
+
+      <div class="sidebar-tools">
+        <input id="search" class="input" type="search" placeholder="Filter servers…" autocomplete="off">
+        <button id="refreshBtn" class="btn btn-ghost" title="Refresh all statuses">↻</button>
+        <button id="addServerBtn" class="btn btn-primary" title="Add a new server">+ Add</button>
+      </div>
+
+      <div class="summary" id="summary">
+        <span class="dot unknown"></span> Checking servers…
+      </div>
+
+      <div class="sidebar-filters">
+        <button id="hideOfflineBtn" class="btn btn-sm btn-ghost" type="button" aria-pressed="false" title="Hide servers that failed their last check">Hide offline</button>
+        <select id="groupScopeSelect" class="input sidebar-group-select" aria-label="Show all groups or only one group" title="Show all groups or only one group">
+          <option value="">Show all groups</option>
+        </select>
+      </div>
+
+      <div id="hiddenGroupsBar" class="hidden-groups-bar hidden"></div>
+
+      <div id="serverList" class="server-list"></div>
+
+      <div class="sidebar-footer">
+        <button id="showOverviewBtn" class="btn btn-ghost btn-block">All servers overview</button>
+        <div class="muted tiny">Permission-based SSH operations. Actions run with the local SSH identity.</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="pageTitle">Overview</h1>
+          <div id="pageSubtitle" class="muted">Select a server from the sidebar to monitor and manage it.</div>
+        </div>
+        <div class="topbar-right">
+          <div class="user-menu">
+            <span id="userBadge" class="user-badge"></span>
+            <button id="themeToggle" class="btn btn-ghost btn-sm theme-toggle" type="button" title="Switch to light theme">
+              <span id="themeToggleIcon" class="theme-icon">☀</span>
+              <span id="themeToggleLabel">Light</span>
+            </button>
+            <button id="accountBtn" class="btn btn-ghost btn-sm" type="button">Account</button>
+            <button id="adminBtn" class="btn btn-ghost btn-sm hidden" type="button">Admin</button>
+            <button id="logoutBtn" class="btn btn-ghost btn-sm" type="button">Sign out</button>
+          </div>
+          <button id="alertsBtn" class="btn btn-ghost alerts-btn" type="button" title="Show alerts and thresholds">
+            Alerts <span id="alertCount" class="alert-badge zero">0</span>
+          </button>
+          <label class="switch" title="Refresh all server statuses every 30 seconds">
+            <input type="checkbox" id="autoRefresh" checked>
+            <span class="slider"></span>
+            <span>Auto-refresh 30s</span>
+          </label>
+        </div>
+      </header>
+
+      <section id="alertsPanel" class="panel alerts-panel hidden">
+        <div class="panel-head alerts-head">
+          <div>
+            <h2>Alerts</h2>
+            <span id="alertsMeta" class="muted tiny">No alerts evaluated yet</span>
+          </div>
+          <div class="alerts-controls">
+            <label class="switch alerts-switch" title="Show desktop notifications for new alerts">
+              <input type="checkbox" id="notifyToggle">
+              <span class="slider"></span>
+              <span>Desktop notifications</span>
+            </label>
+            <button id="alertSettingsBtn" class="btn btn-sm" type="button">Thresholds</button>
+            <button id="dismissAlertsBtn" class="link-btn" type="button">hide</button>
+          </div>
+        </div>
+        <div id="alertsList" class="alerts-list"></div>
+      </section>
+
+      <div id="overviewToolbar" class="overview-toolbar hidden"></div>
+      <section id="overview" class="overview"></section>
+
+      <section id="detail" class="detail hidden">
+        <div class="panel detail-head">
+          <div>
+            <div class="detail-title-row">
+              <h2 id="dLabel"></h2>
+              <span id="dStatusPill" class="pill">unknown</span>
+            </div>
+            <div id="dConnect" class="mono muted"></div>
+            <div id="detailDomains" class="domain-tags detail-domains hidden"></div>
+            <div id="dNote" class="note hidden"></div>
+          </div>
+          <div class="detail-actions">
+            <button id="editServerBtn" class="btn">Edit server</button>
+            <button id="checkOneBtn" class="btn">Check now</button>
+          </div>
+        </div>
+
+        <div id="metrics" class="metrics"></div>
+
+        <div id="nginxPanel" class="panel nginx-panel hidden">
+          <div class="panel-head">
+            <div>
+              <h2>Nginx</h2>
+              <div id="nginxMeta" class="muted tiny">Waiting for domain scan…</div>
+            </div>
+            <div class="nginx-controls">
+              <button id="nginxRefreshBtn" class="btn btn-sm" type="button">Refresh nginx</button>
+            </div>
+          </div>
+          <div id="nginxBody" class="nginx-body"></div>
+        </div>
+
+        <div class="panel charts-panel" id="chartsPanel">
+          <div class="panel-head">
+            <div>
+              <h2>Status history</h2>
+              <span class="muted tiny">Live samples collected while the dashboard is open — hover any chart for details</span>
+            </div>
+            <button id="clearHistoryBtn" class="link-btn" type="button">clear history</button>
+          </div>
+          <div id="charts" class="charts-grid"></div>
+        </div>
+
+        <div class="insights-grid" id="insightsGrid">
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Top CPU consumers</h2>
+              <span id="cpuMeta" class="muted tiny">processes by CPU</span>
+            </div>
+            <div id="cpuConsumers" class="consumer-list">
+              <div class="consumer-empty">Select a server to load processes…</div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Top memory consumers</h2>
+              <span id="memMeta" class="muted tiny">processes by RSS</span>
+            </div>
+            <div id="memConsumers" class="consumer-list">
+              <div class="consumer-empty">Select a server to load processes…</div>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Top disk consumers</h2>
+              <span id="diskMeta" class="muted tiny">directories on /</span>
+            </div>
+            <div id="diskConsumers" class="consumer-list">
+              <div class="consumer-empty">Select a server to load disk usage…</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel watchlist-panel" id="watchlistPanel">
+          <div class="panel-head">
+            <div>
+              <h2>Health watchlist</h2>
+              <span id="watchMeta" class="muted tiny">Pin services or containers to monitor their health</span>
+            </div>
+          </div>
+          <div id="watchItems" class="watch-items"></div>
+        </div>
+
+        <div class="panel workloads-panel" id="workloadsPanel">
+          <div class="panel-head workloads-head">
+            <div>
+              <h2>Services &amp; Docker</h2>
+              <div id="workloadsMeta" class="muted tiny">Not scanned yet</div>
+            </div>
+            <div class="workloads-controls">
+              <div class="seg-tabs">
+                <button id="tabServices" class="seg-btn active" type="button">Services <span id="svcCount" class="seg-count">0</span></button>
+                <button id="tabDocker" class="seg-btn" type="button">Docker <span id="dockerCount" class="seg-count">0</span></button>
+              </div>
+              <input id="workloadSearch" class="input workload-search" type="search" placeholder="Filter this server…" autocomplete="off">
+              <button id="scanWorkloadsBtn" class="btn btn-primary" type="button">Scan</button>
+            </div>
+          </div>
+
+          <div id="bulkActions" class="bulk-actions"></div>
+          <div id="composeStacks" class="compose-stacks hidden"></div>
+          <pre id="workloadActionResult" class="terminal workload-action-result hidden"></pre>
+
+          <div class="workload-grid">
+            <div class="workload-list-panel">
+              <div id="workloadList" class="workload-list"></div>
+            </div>
+
+            <div class="workload-detail-panel">
+              <div id="workloadEmpty" class="empty-state">Select a service or Docker container from the list.</div>
+              <div id="workloadSelected" class="hidden">
+                <div class="wl-head">
+                  <div>
+                    <div class="detail-title-row">
+                      <h2 id="wlName"></h2>
+                      <span id="wlState" class="pill"></span>
+                    </div>
+                    <div id="wlMeta" class="mono muted"></div>
+                  </div>
+                  <div id="wlBadges" class="wl-badges"></div>
+                </div>
+
+                <div id="wlActions" class="wl-actions"></div>
+
+                <div class="wl-cmd-label" id="wlCmdLabel">Common commands — click one to load it into the editor, then edit or run it</div>
+                <div id="wlTemplates" class="presets"></div>
+
+                <form id="wlCmdForm" class="cmd-form">
+                  <input id="wlCmdInput" class="input mono" placeholder="Select a command or type your own…" autocomplete="off" spellcheck="false">
+                  <button id="wlRunBtn" class="btn btn-primary" type="submit">Run</button>
+                </form>
+                <div class="terminal-head" id="wlOutputHead">
+                  <span>Output</span>
+                  <span id="wlCmdMeta" class="muted tiny"></span>
+                </div>
+                <pre id="wlOutput" class="terminal">No command run yet.</pre>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel cred-panel" id="credPanel">
+          <div class="panel-head">
+            <h2>SSH passwords</h2>
+            <span class="muted tiny">session only · kept in backend memory · never written to disk</span>
+          </div>
+          <div id="credFields" class="cred-fields"></div>
+          <p class="hint">Only needed for servers that ask for a password (or jump hosts that do). Saved keys in <span class="mono">~/.ssh</span> continue to work without entering anything.</p>
+        </div>
+
+        <div class="panel key-panel" id="keyPanel">
+          <div class="panel-head">
+            <h2>SSH key authorization</h2>
+            <span class="muted tiny">append a public key to ~/.ssh/authorized_keys</span>
+          </div>
+          <div class="key-row">
+            <select id="keySelect" class="input"></select>
+            <button id="authorizeKeyBtn" class="btn btn-primary" type="button">Authorize key on server</button>
+          </div>
+          <textarea id="customKey" class="input mono custom-key hidden" rows="3" spellcheck="false"
+                    placeholder="Paste a single OpenSSH public key line, e.g. ssh-ed25519 AAAA… comment"></textarea>
+          <div id="keyPreview" class="key-preview mono"></div>
+          <div id="keyStatus" class="status-line"></div>
+          <p class="hint">Runs over the current SSH connection (saved key or session password). The public key is appended once — duplicates are skipped. For non-default key names, set the matching <span class="mono">identity</span> when adding the server.</p>
+        </div>
+
+        <div class="grid-2" id="opsGrid">
+          <div class="panel" id="commandPanel">
+            <div class="panel-head">
+              <h2>Remote command</h2>
+              <span id="cmdMeta" class="muted tiny"></span>
+            </div>
+            <div id="presets" class="presets"></div>
+            <form id="cmdForm" class="cmd-form">
+              <input id="cmdInput" class="input mono" placeholder="Type a command to run on this server…" autocomplete="off" spellcheck="false">
+              <button class="btn btn-primary" id="runBtn" type="submit">Run</button>
+            </form>
+            <div class="terminal-head">
+              <span>Output</span>
+              <button id="clearOutputBtn" class="link-btn" type="button">clear</button>
+            </div>
+            <pre id="output" class="terminal">No command run yet.</pre>
+          </div>
+
+          <div class="panel" id="transferPanel">
+            <div class="panel-head">
+              <h2>File transfer</h2>
+              <span class="muted tiny">via scp</span>
+            </div>
+
+            <div class="transfer-block" id="uploadBlock">
+              <div class="transfer-title">Upload to server</div>
+              <label class="field-label" for="uploadRemotePath">Remote destination (directory ending in / or full file path)</label>
+              <input id="uploadRemotePath" class="input mono" placeholder="/tmp/" autocomplete="off" spellcheck="false">
+              <div class="row">
+                <input id="uploadFile" class="input" type="file">
+                <button id="uploadBtn" class="btn btn-primary" type="button">Upload</button>
+              </div>
+              <div id="uploadStatus" class="status-line"></div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="transfer-block" id="downloadBlock">
+              <div class="transfer-title">Download from server</div>
+              <label class="field-label" for="downloadRemotePath">Remote file path</label>
+              <input id="downloadRemotePath" class="input mono" placeholder="/var/log/syslog" autocomplete="off" spellcheck="false">
+              <div class="row">
+                <button id="downloadBtn" class="btn" type="button">Download</button>
+              </div>
+              <div id="downloadStatus" class="status-line"></div>
+            </div>
+
+            <p class="hint">Uploads are streamed through the local <span class="mono">scp</span> binary, so ProxyJump hosts work automatically.</p>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <div id="addModal" class="modal-backdrop hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
+      <div class="modal-head">
+        <div>
+          <h2 id="addModalTitle">Add server</h2>
+          <div id="addModalSubtitle" class="muted tiny">Saved to inventory/servers.yaml and the SSH config is regenerated automatically.</div>
+        </div>
+        <button id="closeAddModalBtn" class="icon-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <form id="addServerForm" class="modal-body" autocomplete="off">
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="addId">ID / SSH alias *</label>
+            <input id="addId" class="input mono" placeholder="my-server" required>
+          </div>
+          <div class="form-field">
+            <label for="addLabel">Display label</label>
+            <input id="addLabel" class="input" placeholder="My Server">
+          </div>
+          <div class="form-field">
+            <label for="addGroup">Group</label>
+            <input id="addGroup" class="input" list="groupOptions" placeholder="Custom">
+            <datalist id="groupOptions"></datalist>
+          </div>
+          <div class="form-field">
+            <label for="addHost">Hostname or IP *</label>
+            <input id="addHost" class="input mono" placeholder="203.0.113.10" required>
+          </div>
+          <div class="form-field">
+            <label for="addPort">Port</label>
+            <input id="addPort" class="input mono" type="number" min="1" max="65535" value="22">
+          </div>
+          <div class="form-field">
+            <label for="addUser">User</label>
+            <input id="addUser" class="input mono" value="root">
+          </div>
+          <div class="form-field">
+            <label for="addProxy">ProxyJump / jump alias</label>
+            <input id="addProxy" class="input mono" list="proxyOptions" placeholder="optional — e.g. jump-host or user@host">
+            <datalist id="proxyOptions"></datalist>
+          </div>
+          <div class="form-field">
+            <label for="addIdentity">Identity file</label>
+            <input id="addIdentity" class="input mono" list="identityOptions" placeholder="optional — e.g. ~/.ssh/id_ed25519">
+            <datalist id="identityOptions"></datalist>
+          </div>
+          <div class="form-field form-full">
+            <label for="addCert">Certificate file</label>
+            <input id="addCert" class="input mono" placeholder="optional — e.g. ~/.ssh/id_ed25519-cert.pub">
+          </div>
+          <div class="form-field form-full">
+            <label for="addNote">Note</label>
+            <input id="addNote" class="input" placeholder="optional">
+          </div>
+        </div>
+        <div id="addServerError" class="status-line err"></div>
+        <div class="modal-foot">
+          <button id="cancelAddBtn" class="btn btn-ghost" type="button">Cancel</button>
+          <button id="createServerBtn" class="btn btn-primary" type="submit">Add server</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="alertModal" class="modal-backdrop hidden">
+    <div class="modal alert-modal" role="dialog" aria-modal="true" aria-labelledby="alertModalTitle">
+      <div class="modal-head">
+        <div>
+          <h2 id="alertModalTitle">Alert thresholds</h2>
+          <div class="muted tiny">Global defaults and per-server overrides. Leave a server field blank to inherit the global threshold.</div>
+        </div>
+        <button id="closeAlertModalBtn" class="icon-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <form id="alertForm" class="modal-body" autocomplete="off">
+        <div class="alert-global-grid">
+          <div class="form-field">
+            <label for="alertMem">Memory threshold (%)</label>
+            <input id="alertMem" class="input mono" type="number" min="1" max="100" step="1">
+          </div>
+          <div class="form-field">
+            <label for="alertDisk">Disk threshold (%)</label>
+            <input id="alertDisk" class="input mono" type="number" min="1" max="100" step="1">
+          </div>
+          <div class="form-field">
+            <label for="alertLoad">CPU load threshold (% of cores)</label>
+            <input id="alertLoad" class="input mono" type="number" min="1" max="10000" step="any">
+          </div>
+          <div class="form-field">
+            <label for="alertLatency">SSH latency threshold (ms)</label>
+            <input id="alertLatency" class="input mono" type="number" min="50" max="600000" step="any">
+          </div>
+          <div class="form-field alert-offline-field">
+            <label class="switch">
+              <input type="checkbox" id="alertOffline">
+              <span class="slider"></span>
+              <span>Alert when a server is unreachable</span>
+            </label>
+          </div>
+        </div>
+        <div class="alert-overrides-head">
+          <h3>Per-server overrides</h3>
+          <span class="muted tiny">mem % · disk % · load % · latency ms</span>
+        </div>
+        <div id="alertServerRows" class="alert-server-rows"></div>
+        <div id="alertFormError" class="status-line err"></div>
+        <div class="modal-foot">
+          <button id="cancelAlertBtn" class="btn btn-ghost" type="button">Cancel</button>
+          <button id="saveAlertBtn" class="btn btn-primary" type="submit">Save thresholds</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="logModal" class="modal-backdrop hidden">
+    <div class="modal log-modal" role="dialog" aria-modal="true" aria-labelledby="logTitle">
+      <div class="modal-head">
+        <div>
+          <h2 id="logTitle">Live logs</h2>
+          <div id="logSubtitle" class="muted tiny"></div>
+        </div>
+        <button id="closeLogBtn" class="icon-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="log-toolbar">
+        <span id="logStatus" class="log-status">connecting…</span>
+        <label class="switch log-switch">
+          <input type="checkbox" id="logAutoScroll" checked>
+          <span class="slider"></span>
+          <span>Auto-scroll</span>
+        </label>
+        <button id="logPauseBtn" class="btn btn-sm" type="button">Pause</button>
+        <button id="logClearBtn" class="btn btn-sm" type="button">Clear</button>
+        <button id="logReconnectBtn" class="btn btn-sm" type="button">Reconnect</button>
+      </div>
+      <pre id="logOutput" class="terminal log-output">Connecting to log stream…</pre>
+    </div>
+  </div>
+
+  <div id="domainModal" class="modal-backdrop hidden">
+    <div class="modal domain-modal" role="dialog" aria-modal="true" aria-labelledby="domainTitle">
+      <div class="modal-head">
+        <div>
+          <h2 id="domainTitle">Domain</h2>
+          <div id="domainSubtitle" class="muted tiny"></div>
+        </div>
+        <button id="closeDomainModalBtn" class="icon-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <div id="domainBody" class="modal-body domain-body"></div>
+      <div class="modal-foot domain-foot">
+        <button id="refreshDomainBtn" class="btn btn-ghost" type="button">Refresh domains</button>
+        <button id="closeDomainBtn" class="btn btn-primary" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+    <div id="adminModal" class="modal-backdrop hidden">
+    <div class="modal admin-modal" role="dialog" aria-modal="true" aria-labelledby="adminModalTitle">
+      <div class="modal-head">
+        <div>
+          <h2 id="adminModalTitle">Administration</h2>
+          <div class="muted tiny">Manage users, roles, SSH key provisioning, email OTP and audit history.</div>
+        </div>
+        <button id="closeAdminModalBtn" class="icon-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <div id="adminTabs" class="admin-tabs"></div>
+      <div id="adminBody" class="modal-body admin-body"></div>
+      <div class="modal-foot">
+        <span id="adminFootNote" class="muted tiny admin-foot-note"></span>
+        <button id="closeAdminBtn" class="btn btn-primary" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="accountModal" class="modal-backdrop hidden">
+    <div class="modal account-modal" role="dialog" aria-modal="true" aria-labelledby="accountTitle">
+      <div class="modal-head">
+        <div>
+          <h2 id="accountTitle">My account</h2>
+          <div id="accountSubtitle" class="muted tiny"></div>
+        </div>
+        <button id="closeAccountModalBtn" class="icon-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body account-body">
+        <div id="accountIdentity" class="account-identity"></div>
+        <div class="account-section" id="accountNotifySection">
+          <div class="config-section-head">
+            <h3>Desktop notifications</h3>
+            <label class="switch notify-switch" title="Enable or disable desktop notifications in this browser">
+              <input type="checkbox" id="accountNotifyToggle">
+              <span class="slider"></span>
+              <span id="accountNotifyLabel">Off</span>
+            </label>
+          </div>
+          <p class="muted tiny">Get browser notifications when new alerts fire for servers you can access. Each browser keeps its own on/off choice for your account; enabling asks this browser for permission.</p>
+          <div class="notify-meta">
+            <span id="accountNotifyPermission" class="tag">Browser permission: checking…</span>
+            <button id="accountNotifyTestBtn" class="btn btn-sm" type="button">Send test notification</button>
+          </div>
+          <div id="accountNotifyHint" class="muted tiny"></div>
+          <div id="accountNotifyStatus" class="status-line"></div>
+        </div>
+        <form id="accountKeysForm" class="account-section" autocomplete="off">
+          <h3>SSH keys &amp; devices</h3>
+          <p class="muted tiny">Add one key per computer/device and give each a name so you can manage them separately. Saving provisions new keys on your servers; removing a key also removes it from your servers.</p>
+          <div id="accountKeysList" class="ssh-key-list"></div>
+          <div id="accountKeysSummary" class="key-summary muted tiny"></div>
+          <div class="key-editor-actions">
+            <button id="accountAddKeyBtn" class="btn btn-sm" type="button">+ Add another computer key</button>
+          </div>
+          <div id="accountKeysStatus" class="status-line"></div>
+          <button id="accountKeysBtn" class="btn btn-primary btn-sm" type="submit">Save keys &amp; sync servers</button>
+        </form>
+        <div class="account-section" id="accountSshConfigSection">
+          <div class="config-section-head">
+            <h3>SSH config file</h3>
+            <span id="accountConfigMeta" class="tag">generating…</span>
+          </div>
+          <p class="muted tiny">Generated from the servers this account can access. Save it as <span class="mono">~/.ssh/config</span> or copy the <span class="mono">Host</span> blocks you need. <span class="mono">IdentityFile</span> is an example path where your private key is usually stored; change it if your key has a different name.</p>
+          <pre id="accountSshConfig" class="ssh-config-pre mono" aria-live="polite">Generating SSH config…</pre>
+          <div class="config-actions">
+            <button id="accountConfigCopyBtn" class="btn btn-sm" type="button">Copy config</button>
+            <button id="accountConfigDownloadBtn" class="btn btn-sm" type="button">Download config</button>
+          </div>
+          <div id="accountConfigStatus" class="status-line"></div>
+        </div>
+        <form id="accountPasswordForm" class="account-section" autocomplete="off">
+          <h3>Change password</h3>
+          <div class="form-grid">
+            <div class="form-field form-full"><label for="accountCurrent">Current password</label><input id="accountCurrent" class="input" type="password" required autocomplete="current-password"></div>
+            <div class="form-field"><label for="accountNew">New password</label><input id="accountNew" class="input" type="password" required minlength="8" autocomplete="new-password"></div>
+            <div class="form-field"><label for="accountConfirm">Confirm new password</label><input id="accountConfirm" class="input" type="password" required minlength="8" autocomplete="new-password"></div>
+          </div>
+          <div id="accountPasswordStatus" class="status-line"></div>
+          <button id="accountPasswordBtn" class="btn btn-primary btn-sm" type="submit">Update password</button>
+        </form>
+      </div>
+      <div class="modal-foot">
+        <button id="closeAccountBtn" class="btn btn-primary" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

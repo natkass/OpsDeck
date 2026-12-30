@@ -1,0 +1,2 @@
+# Runtime dependencies for OpsDeck (Python standard library covers the rest).
+PyYAML==6.0.3
