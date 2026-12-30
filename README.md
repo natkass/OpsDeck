@@ -96,8 +96,9 @@ cp inventory/servers.example.yaml inventory/servers.yaml
 - **Top CPU, memory & disk consumers**: on each server page, the busiest
   processes by CPU (shown as a share of the whole machine, with the single-core
   figure in the subtitle), the top processes by RSS (with % of total RAM) and
-  the largest directories on `/` (with % of the whole disk), each with absolute
-  percentage bars. Offline servers show an unreachable notice instead.
+  the largest directories on `/` (with % of the whole disk, share of used space
+  and the root disk's used/total/free summary), each with absolute percentage
+  bars. Offline servers show an unreachable notice instead.
 - **Per-server Services & Docker**: inside the selected server's page, two tabs
   list that server's **systemd services** (running/failed) and **Docker
   containers** (all states, with Compose project detection), with search and a

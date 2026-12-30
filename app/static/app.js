@@ -2069,6 +2069,7 @@ function emptyInsights() {
     cpu_count: null,
     disk_total_kb: null,
     disk_used_kb: null,
+    disk_avail_kb: null,
     disk_pct: null,
     collected_at: null,
   };
@@ -2119,12 +2120,24 @@ function renderConsumerList(container, items, kind) {
           </div>`;
       }
       const pct = Number(item.pct) || 0;
+      const usedKb = Number(state.insights.disk_used_kb);
+      const totalKb = Number(state.insights.disk_total_kb);
+      const sizeKb = Number(item.size_kb);
+      const sizeLabel = formatMb(item.size_mb);
+      const usedShare = usedKb > 0 && sizeKb >= 0 ? (sizeKb / usedKb * 100) : null;
+      const usedShareLabel = usedShare != null ? `${usedShare.toFixed(usedShare >= 10 ? 0 : 1)}% of used space` : '';
+      const subParts = [sizeLabel];
+      if (usedShareLabel) subParts.push(usedShareLabel);
+      if (totalKb > 0) subParts.push(`disk ${formatMb(totalKb / 1024)} total`);
+      const titleParts = [item.path, sizeLabel, `${pct}% of /`];
+      if (usedShareLabel) titleParts.push(usedShareLabel);
+      if (totalKb > 0) titleParts.push(`${formatMb(totalKb / 1024)} total`);
       return `
-        <div class="consumer-row" title="${esc(item.path)} · ${esc(pct)}% of /">
+        <div class="consumer-row" title="${esc(titleParts.join(' · '))}">
           <span class="consumer-rank">${i + 1}</span>
           <div class="consumer-main">
             <div class="consumer-name mono">${esc(item.path)}</div>
-            <div class="consumer-sub">${esc(formatMb(item.size_mb))} of /</div>
+            <div class="consumer-sub">${esc(subParts.join(' · '))}</div>
             <div class="consumer-bar-track"><div class="consumer-bar-fill disk" style="width:${consumerBarPct(pct).toFixed(1)}%"></div></div>
           </div>
           <span class="consumer-val">${esc(pct)}%</span>
@@ -2178,7 +2191,14 @@ function renderInsights() {
   const cores = state.insights.cpu_count;
   els.cpuMeta.textContent = `${state.insights.cpu.length} processes${cores ? ` · share of ${cores} core${cores === 1 ? '' : 's'}` : ''}${at}`;
   els.memMeta.textContent = `${state.insights.mem.length} processes by RSS${at}`;
-  els.diskMeta.textContent = `${state.insights.disk.length} directories on /${state.insights.disk_pct != null ? ` · ${state.insights.disk_pct}% used` : ''}${at}`;
+  const diskMetaParts = [`${state.insights.disk.length} ${state.insights.disk.length === 1 ? 'directory' : 'directories'} on /`];
+  if (state.insights.disk_pct != null) diskMetaParts.push(`${state.insights.disk_pct}% used`);
+  if (state.insights.disk_used_kb != null && state.insights.disk_total_kb != null) {
+    let diskUsage = `${formatMb(state.insights.disk_used_kb / 1024)} of ${formatMb(state.insights.disk_total_kb / 1024)}`;
+    if (state.insights.disk_avail_kb != null) diskUsage += ` (${formatMb(state.insights.disk_avail_kb / 1024)} free)`;
+    diskMetaParts.push(diskUsage);
+  }
+  els.diskMeta.textContent = `${diskMetaParts.join(' · ')}${at}`;
   if (!state.insights.available) {
     const msg = esc(state.insights.error || 'Could not collect insights.');
     els.cpuConsumers.innerHTML = `<div class="consumer-empty">${msg}</div>`;
@@ -2213,6 +2233,7 @@ async function loadInsights(sid, force = false) {
       cpu_count: data.cpu_count || null,
       disk_total_kb: data.disk_total_kb ?? null,
       disk_used_kb: data.disk_used_kb ?? null,
+      disk_avail_kb: data.disk_avail_kb ?? null,
       disk_pct: data.disk_pct ?? null,
       collected_at: data.collected_at || null,
     };

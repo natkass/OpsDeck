@@ -124,6 +124,8 @@ echo "===DISK_TOTAL==="
 df -Pk / 2>/dev/null | awk 'NR==2{print $2}'
 echo "===DISK_USED==="
 df -Pk / 2>/dev/null | awk 'NR==2{print $3}'
+echo "===DISK_AVAIL==="
+df -Pk / 2>/dev/null | awk 'NR==2{print $4}'
 echo "===DISK==="
 timeout 15 du -x -k --max-depth=1 / 2>/dev/null | awk '$2 != "/"' | sort -nr | head -n 12
 """
@@ -1189,6 +1191,7 @@ def get_server_insights(server: dict, force: bool = False) -> dict:
             "cpu_count": None,
             "disk_total_kb": None,
             "disk_used_kb": None,
+            "disk_avail_kb": None,
             "disk_pct": None,
             "collected_at": int(time.time()),
         }
@@ -1199,11 +1202,12 @@ def get_server_insights(server: dict, force: bool = False) -> dict:
         cpu_count: int | None = None
         disk_total_kb: int | None = None
         disk_used_kb: int | None = None
+        disk_avail_kb: int | None = None
         section = None
         for raw_line in result["stdout"].splitlines():
             line = raw_line.strip()
             if line in ("===CPUS===", "===CPU===", "===MEM===", "===DISK_TOTAL===",
-                        "===DISK_USED===", "===DISK==="):
+                        "===DISK_USED===", "===DISK_AVAIL===", "===DISK==="):
                 section = line.strip("=").lower()
                 continue
             if not line:
@@ -1255,6 +1259,11 @@ def get_server_insights(server: dict, force: bool = False) -> dict:
                     disk_used_kb = int(line.split()[0])
                 except (ValueError, IndexError):
                     pass
+            elif section == "disk_avail":
+                try:
+                    disk_avail_kb = int(line.split()[0])
+                except (ValueError, IndexError):
+                    pass
             elif section == "disk":
                 parts = line.split(None, 1)
                 if len(parts) != 2:
@@ -1291,6 +1300,7 @@ def get_server_insights(server: dict, force: bool = False) -> dict:
             "cpu_count": cpu_count,
             "disk_total_kb": disk_total_kb,
             "disk_used_kb": disk_used_kb,
+            "disk_avail_kb": disk_avail_kb,
             "disk_pct": disk_pct,
             "collected_at": int(time.time()),
         }
