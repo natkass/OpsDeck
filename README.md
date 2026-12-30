@@ -143,7 +143,9 @@ cp inventory/servers.example.yaml inventory/servers.yaml
   other hosts use each port. Long tag lists collapse to **+N more** in compact
   views. Domains are scanned in the background and cached for five minutes; use
   **Refresh nginx** in the server panel or **Refresh domains** in the dialog to
-  rescan on demand. Requires the `domains.view` permission.
+  rescan on demand. The Nginx panel is collapsed by default; click its title (or
+  the chevron) to expand/collapse it, and the preference is remembered in the
+  browser. Requires the `domains.view` permission.
 - **Docker Compose stack controls**: in the Docker tab, detected Compose projects
   are grouped into a stack strip showing how many containers are running, with
   **Up -d**, **Restart**, **Stop**, **Down**, **Pull & update** and **Logs**

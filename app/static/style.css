@@ -1542,6 +1542,23 @@ input[type="file"].input::file-selector-button {
 
 /* ================= nginx panel ================= */
 .nginx-panel { margin-bottom: 16px; }
+.nginx-panel .panel-head { margin-bottom: 0; }
+.nginx-heading { margin: 0; font-size: 14px; font-weight: 650; }
+.nginx-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
+.nginx-toggle:hover { color: var(--accent); }
+.nginx-toggle:focus-visible { outline: 2px solid var(--accent-border-strong); outline-offset: 3px; border-radius: 5px; }
+.nginx-toggle-icon { display: inline-block; width: 0.8em; color: var(--muted); font-size: 12px; }
 .nginx-controls { display: flex; align-items: center; gap: 8px; }
 .nginx-body { display: grid; gap: 10px; margin-top: 12px; }
 .nginx-empty {

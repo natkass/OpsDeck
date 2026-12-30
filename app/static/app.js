@@ -13,6 +13,7 @@ const state = {
   selected: null,
   filter: '',
   hideOffline: localStorage.getItem('opsdeck.hideOffline') === '1',
+  nginxExpanded: localStorage.getItem('opsdeck.nginxExpanded') === '1',
   hiddenGroups: readHiddenGroups(),
   onlyGroup: localStorage.getItem('opsdeck.onlyGroup') || '',
   credKeys: new Set(),
@@ -371,6 +372,8 @@ const els = {
   nginxMeta: $('nginxMeta'),
   nginxBody: $('nginxBody'),
   nginxRefreshBtn: $('nginxRefreshBtn'),
+  nginxToggleBtn: $('nginxToggleBtn'),
+  nginxToggleIcon: $('nginxToggleIcon'),
 
   chartsPanel: $('chartsPanel'),
   insightsGrid: $('insightsGrid'),
@@ -2568,6 +2571,26 @@ function nginxDomainCardHtml(serverId, entry) {
   </div>`;
 }
 
+function updateNginxExpandedUI() {
+  const expanded = !!state.nginxExpanded;
+  if (els.nginxBody) els.nginxBody.classList.toggle('hidden', !expanded);
+  if (els.nginxToggleBtn) {
+    els.nginxToggleBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    els.nginxToggleBtn.title = expanded ? 'Collapse nginx domains' : 'Expand nginx domains';
+  }
+  if (els.nginxToggleIcon) els.nginxToggleIcon.textContent = expanded ? '▾' : '▸';
+}
+
+function setNginxExpanded(expanded, options = {}) {
+  state.nginxExpanded = !!expanded;
+  if (options.persist !== false) {
+    try {
+      localStorage.setItem('opsdeck.nginxExpanded', state.nginxExpanded ? '1' : '0');
+    } catch {}
+  }
+  updateNginxExpandedUI();
+}
+
 function renderNginxPanel() {
   if (!els.nginxPanel) return;
   if (!state.selected || !can('domains.view')) {
@@ -2575,6 +2598,7 @@ function renderNginxPanel() {
     return;
   }
   els.nginxPanel.classList.remove('hidden');
+  updateNginxExpandedUI();
   const sid = String(state.selected);
   const entry = state.domains[sid];
   const domains = domainsForServer(sid);
@@ -5922,6 +5946,10 @@ function bindAuthEvents() {
   });
 
   els.nginxRefreshBtn.addEventListener('click', refreshServerNginx);
+  if (els.nginxToggleBtn) {
+    els.nginxToggleBtn.addEventListener('click', () => setNginxExpanded(!state.nginxExpanded));
+  }
+  updateNginxExpandedUI();
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;

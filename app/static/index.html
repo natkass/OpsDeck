@@ -229,14 +229,19 @@
         <div id="nginxPanel" class="panel nginx-panel hidden">
           <div class="panel-head">
             <div>
-              <h2>Nginx</h2>
+              <h2 class="nginx-heading">
+                <button id="nginxToggleBtn" class="nginx-toggle" type="button" aria-expanded="false" aria-controls="nginxBody" title="Expand nginx domains">
+                  <span id="nginxToggleIcon" class="nginx-toggle-icon" aria-hidden="true">▸</span>
+                  <span>Nginx</span>
+                </button>
+              </h2>
               <div id="nginxMeta" class="muted tiny">Waiting for domain scan…</div>
             </div>
             <div class="nginx-controls">
               <button id="nginxRefreshBtn" class="btn btn-sm" type="button">Refresh nginx</button>
             </div>
           </div>
-          <div id="nginxBody" class="nginx-body"></div>
+          <div id="nginxBody" class="nginx-body hidden"></div>
         </div>
 
         <div class="panel charts-panel" id="chartsPanel">
