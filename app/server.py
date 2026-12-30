@@ -7,6 +7,7 @@ agents, ProxyJump hosts and known_hosts are honoured.
 """
 import argparse
 import base64
+import hmac
 import ipaddress
 import json
 import mimetypes
@@ -3401,6 +3402,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def send_redirect(self, location: str, status: int = 302,
+                      extra_headers: list[tuple[str, str]] | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        for key, value in (extra_headers or []):
+            self.send_header(key, value)
+        self.end_headers()
+
     def read_json(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
@@ -3427,17 +3438,20 @@ class Handler(BaseHTTPRequestHandler):
     def user_agent(self) -> str:
         return str(self.headers.get("User-Agent") or "")
 
-    def session_token(self) -> str | None:
+    def cookie_value(self, name: str) -> str | None:
         raw = self.headers.get("Cookie") or ""
         if not raw:
             return None
         try:
             jar = SimpleCookie()
             jar.load(raw)
-            morsel = jar.get(auth.SESSION_COOKIE)
+            morsel = jar.get(name)
             return morsel.value if morsel and morsel.value else None
         except Exception:
             return None
+
+    def session_token(self) -> str | None:
+        return self.cookie_value(auth.SESSION_COOKIE)
 
     def _cookie_secure(self) -> bool:
         if os.environ.get("OPSDECK_COOKIE_SECURE", "").strip().lower() in ("1", "true", "yes", "on"):
@@ -3455,6 +3469,39 @@ class Handler(BaseHTTPRequestHandler):
             f"{auth.SESSION_COOKIE}={token}; Path=/; Max-Age={auth.SESSION_TTL}; "
             f"HttpOnly; SameSite=Lax{secure}"
         )
+
+    def oidc_state_cookie(self, state: str | None = None, clear: bool = False) -> str:
+        secure = "; Secure" if self._cookie_secure() else ""
+        path = "/api/auth/oidc/callback"
+        if clear or not state:
+            return f"{auth.OIDC_STATE_COOKIE}=; Path={path}; Max-Age=0; HttpOnly; SameSite=Lax{secure}"
+        return (
+            f"{auth.OIDC_STATE_COOKIE}={state}; Path={path}; "
+            f"Max-Age={auth.OIDC_STATE_TTL}; HttpOnly; SameSite=Lax{secure}"
+        )
+
+    def oidc_redirect_uri(self) -> str:
+        cfg = auth.oidc_config()
+        if cfg.get("redirect_uri"):
+            return str(cfg["redirect_uri"])
+        base = str(cfg.get("public_url") or "").strip().rstrip("/")
+        if not base:
+            proto = str(self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+            if proto not in ("http", "https"):
+                proto = "http"
+            host = str(
+                self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or ""
+            ).split(",")[0].strip()
+            if not host:
+                port = getattr(self.server, "server_port", 8787)
+                host = f"127.0.0.1:{port}"
+            base = f"{proto}://{host}"
+        return base + "/api/auth/oidc/callback"
+
+    def oidc_error_redirect(self, message: str, clear_state: bool = True) -> None:
+        params = urllib.parse.urlencode({"oidc_error": str(message)[:500]})
+        headers = [("Set-Cookie", self.oidc_state_cookie(clear=True))] if clear_state else []
+        self.send_redirect("/?" + params, extra_headers=headers)
 
     def require_user(self, perm: str | None = None, allow_password_change: bool = False,
                      any_perms: list[str] | None = None) -> dict:
@@ -3558,6 +3605,70 @@ class Handler(BaseHTTPRequestHandler):
                 data = auth.auth_status(self.session_token())
                 data["permissions_catalog"] = auth.PERMISSIONS
                 self.send_json(data)
+                return
+
+            if path == "/api/auth/oidc/start":
+                try:
+                    if auth.setup_required():
+                        raise auth.AuthError(
+                            "Complete the initial OpsDeck administrator setup before signing in with Keycloak.",
+                            403,
+                        )
+                    redirect_uri = self.oidc_redirect_uri()
+                    state, url = auth.oidc_prepare_login(redirect_uri)
+                except auth.AuthError as exc:
+                    self.oidc_error_redirect(str(exc), clear_state=False)
+                    return
+                self.send_redirect(
+                    url,
+                    extra_headers=[("Set-Cookie", self.oidc_state_cookie(state))],
+                )
+                return
+
+            if path == "/api/auth/oidc/callback":
+                state = (qs.get("state") or [""])[0]
+                code = (qs.get("code") or [""])[0]
+                oidc_error = (qs.get("error") or [""])[0]
+                oidc_error_desc = (qs.get("error_description") or [""])[0]
+                try:
+                    if oidc_error:
+                        raise auth.AuthError(
+                            oidc_error_desc or f"Keycloak sign-in failed: {oidc_error}",
+                            400,
+                        )
+                    if not state:
+                        raise auth.AuthError("Keycloak sign-in response is missing state.", 400)
+                    cookie_state = self.cookie_value(auth.OIDC_STATE_COOKIE)
+                    if not cookie_state or not hmac.compare_digest(cookie_state, state):
+                        raise auth.AuthError(
+                            "Keycloak sign-in state did not match this browser. Please try again.",
+                            400,
+                        )
+                    state_record = auth.oidc_consume_state(state)
+                    if not code:
+                        raise auth.AuthError(
+                            "Keycloak did not return an authorization code.", 400
+                        )
+                    result = auth.oidc_complete_login(
+                        code, state_record, self.client_ip(), self.user_agent()
+                    )
+                    token = result.pop("token", None)
+                    if not token:
+                        raise auth.AuthError("Could not create session", 500)
+                except auth.AuthError as exc:
+                    auth.log_event(
+                        None, "user.login.failed", "",
+                        f"provider=oidc error={str(exc)[:300]}",
+                    )
+                    self.oidc_error_redirect(str(exc))
+                    return
+                self.send_redirect(
+                    "/",
+                    extra_headers=[
+                        ("Set-Cookie", self.session_cookie(token)),
+                        ("Set-Cookie", self.oidc_state_cookie(clear=True)),
+                    ],
+                )
                 return
 
             if not path.startswith("/api/"):

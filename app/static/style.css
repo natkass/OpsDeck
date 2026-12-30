@@ -1505,6 +1505,18 @@ input[type="file"].input::file-selector-button {
 .otp-input { font-size: 22px; letter-spacing: 0.38em; text-align: center; padding: 10px 12px; }
 .auth-switch { margin-top: 15px; padding-top: 13px; border-top: 1px solid var(--border-soft); color: var(--muted); font-size: 12px; text-align: center; }
 .auth-row-actions { display: flex; justify-content: space-between; gap: 12px; margin-top: 14px; }
+.auth-oidc { margin-top: 14px; }
+.auth-divider {
+  display: flex; align-items: center; gap: 10px; margin: 0 0 12px;
+  color: var(--faint); font-size: 10px; font-weight: 650;
+  letter-spacing: 0.1em; text-transform: uppercase;
+}
+.auth-divider::before,
+.auth-divider::after { content: ""; flex: 1; border-top: 1px solid var(--border-soft); }
+.auth-oidc-btn {
+  display: flex; align-items: center; justify-content: center;
+  text-decoration: none; color: var(--text);
+}
 .auth-notice {
   margin-bottom: 12px;
   padding: 9px 11px;

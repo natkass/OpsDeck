@@ -20,7 +20,7 @@ routes. Nothing in `~/.ssh/config` was modified.
 | `inventory/ssh_config` | Auto-generated normalized SSH config used by the dashboard (`ssh -F inventory/ssh_config <id>`) |
 | `generate_config.py` | Regenerates `inventory/ssh_config` from the YAML |
 | `app/server.py` | Python backend (stdlib + PyYAML) — routes, SSH, nginx discovery, auth middleware |
-| `app/auth.py` | Stdlib authentication/RBAC/OTP/SMTP/audit data layer |
+| `app/auth.py` | Stdlib authentication/RBAC/OTP/SMTP/Keycloak OIDC/audit data layer |
 | `app/static/` | Dashboard UI (`index.html`, `style.css`, `app.js`, `theme-init.js`) |
 | `run.sh` | Regenerate config and start the dashboard |
 | `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh` | Hardened container deployment |
@@ -205,6 +205,23 @@ emails can be delivered.
   password, SSH public key). After email-OTP verification the account enters
   `pending_approval` and cannot sign in until an administrator approves it and
   assigns a role and server access.
+- **Keycloak / OIDC single sign-on**: configure one or more Keycloak realms
+  entirely from `.env` (or Docker Compose environment variables). When
+  `OPSDECK_OIDC_ISSUER` (or `OPSDECK_KEYCLOAK_URL` + `OPSDECK_KEYCLOAK_REALM`)
+  and `OPSDECK_OIDC_CLIENT_ID` are set, a **Sign in with Keycloak** button
+  appears on the sign-in screen and authenticates via the OpenID Connect
+  authorization-code flow with PKCE, state cookie, nonce and ID-token signature
+  verification. The client secret and Keycloak tokens stay on the backend.
+  Existing OpsDeck accounts are linked on first SSO login by verified email;
+  new Keycloak users are auto-provisioned as `pending_approval` (approve them
+  under **Admin → Users**) unless `OPSDECK_OIDC_DEFAULT_ROLE` assigns an
+  OpsDeck role immediately. Roles, permissions, server access and SSH keys are
+  still managed inside OpsDeck and apply to SSO users the same way. Complete
+  the initial local administrator setup once before using SSO; local sign-in
+  remains available as a fallback. To switch OpsDeck between an office and main
+  Keycloak server, edit the issuer/client values in `.env` and restart. See
+  [Keycloak / OIDC setup](#keycloak--oidc-setup) below for the exact variables
+  and Keycloak client settings.
 - **Forced password change**: accounts created by an admin (which receive a
   generated temporary password) and newly verified signup accounts must change
   their password on first sign-in before any dashboard API is usable.
@@ -282,6 +299,72 @@ emails can be delivered.
   The light/dark theme button is also available on the sign-in card before
   signing in.
 
+### Keycloak / OIDC setup
+
+1. In Keycloak (for the office realm or your main realm), create an **OpenID
+   Connect** client for OpsDeck:
+   - Client authentication: **On** (confidential client with a secret) is
+     recommended; public clients with PKCE also work if you leave the secret
+     empty.
+   - Standard flow: **Enabled**.
+   - Valid redirect URI: `https://<opsdeck-host>/api/auth/oidc/callback`
+     (use `http://` if OpsDeck is served over plain HTTP).
+   - Make sure the default client scopes include **email**, **profile** and
+     **openid** so the ID token / userinfo contain `email`, `name` and
+     `email_verified`.
+2. Copy `.env.example` to `.env` (or edit your existing `.env`) and fill in the
+   values for the realm you want. The app loads `.env` automatically when
+   started with `python3 app/server.py` or `./run.sh`; Docker Compose passes the
+   same variables into the container. Existing process environment variables
+   take precedence over `.env`.
+
+   ```dotenv
+   # Public URL of this OpsDeck install (also used in OTP emails)
+   OPSDECK_PUBLIC_URL=https://opsdeck.example.com
+
+   # Keycloak realm issuer — switch these values to move between Keycloaks
+   OPSDECK_OIDC_ISSUER=https://keycloak.example.com/realms/office
+   OPSDECK_OIDC_CLIENT_ID=opsdeck
+   OPSDECK_OIDC_CLIENT_SECRET=replace-with-client-secret
+
+   # Optional: explicit callback URL if it differs from PUBLIC_URL
+   # OPSDECK_OIDC_REDIRECT_URI=https://opsdeck.example.com/api/auth/oidc/callback
+   ```
+
+   Instead of the full issuer URL you can also set
+   `OPSDECK_KEYCLOAK_URL=https://keycloak.example.com` and
+   `OPSDECK_KEYCLOAK_REALM=office`; `OPSDECK_KEYCLOAK_CLIENT_ID` and
+   `OPSDECK_KEYCLOAK_CLIENT_SECRET` are accepted as aliases for the OIDC client
+   values.
+3. Restart OpsDeck. Once the initial local administrator account exists, the
+   sign-in screen shows **Sign in with Keycloak**. The first SSO login for an
+   email already present in OpsDeck links to that account; unknown users are
+   created as `pending_approval` unless `OPSDECK_OIDC_DEFAULT_ROLE` names an
+   existing OpsDeck role. Approve users and assign roles/server access under
+   **Admin → Users** as usual.
+4. To use a different Keycloak server (for example your main office Keycloak),
+   change the issuer/client values in `.env` and restart OpsDeck. Keep the
+   callback URL in Keycloak matching `OPSDECK_OIDC_REDIRECT_URI` (or
+   `OPSDECK_PUBLIC_URL` + `/api/auth/oidc/callback`).
+
+Optional OIDC variables:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OPSDECK_OIDC_ENABLED` | auto | On automatically when issuer + client ID are set; set `0` to temporarily disable SSO without removing config |
+| `OPSDECK_OIDC_ISSUER` | — | Realm issuer URL, e.g. `https://keycloak.example.com/realms/office` |
+| `OPSDECK_KEYCLOAK_URL`, `OPSDECK_KEYCLOAK_REALM` | — | Shorthand used to build the issuer when `OPSDECK_OIDC_ISSUER` is empty |
+| `OPSDECK_OIDC_CLIENT_ID`, `OPSDECK_OIDC_CLIENT_SECRET` | — | OIDC client credentials (aliases `OPSDECK_KEYCLOAK_CLIENT_ID` / `_SECRET`) |
+| `OPSDECK_OIDC_REDIRECT_URI` | derived | Exact callback URL registered in Keycloak |
+| `OPSDECK_OIDC_SCOPES` | `openid profile email` | Requested scopes |
+| `OPSDECK_OIDC_BUTTON_LABEL` | `Sign in with Keycloak` | Label on the SSO button |
+| `OPSDECK_OIDC_AUTO_PROVISION` | `1` | Create unknown SSO users (`pending_approval` unless a default role is set) |
+| `OPSDECK_OIDC_DEFAULT_ROLE` | — | Existing OpsDeck role automatically assigned to newly provisioned SSO users |
+| `OPSDECK_OIDC_REQUIRE_VERIFIED_EMAIL` | `1` | Require Keycloak `email_verified` before linking/creating an account |
+
+SSO sign-out clears the OpsDeck session; the Keycloak browser session may stay
+signed in until you sign out of Keycloak as well.
+
 ### Deployment & environment variables
 
 ```bash
@@ -296,9 +379,11 @@ OPSDECK_COOKIE_SECURE=1 ./run.sh
 OPSDECK_DEV_OTP=1 ./run.sh
 ```
 
-`--host` and `--port` flags also work and override the env defaults. Keep
-db/internal files (`inventory/auth.sqlite3`, `inventory/auth_settings.yaml`)
-private to the OpsDeck process.
+`--host` and `--port` flags also work and override the env defaults. A local
+`.env` file (git-ignored) is loaded automatically at startup without overriding
+variables already set in the process environment. Keep db/internal files
+(`inventory/auth.sqlite3`, `inventory/auth_settings.yaml`) private to the
+OpsDeck process.
 
 ### Run with Docker
 
@@ -329,7 +414,11 @@ Notes:
   your SSH keys. Use `OPSDECK_UID=$(id -u)` / `OPSDECK_GID=$(id -g)` in `.env`.
 - SMTP can be configured in the mounted `inventory/auth_settings.yaml` (Admin →
   Email / SMTP) or with the `OPSDECK_SMTP_*` variables in `.env`.
-- Set `OPSDECK_COOKIE_SECURE=1` when serving over HTTPS.
+- Keycloak / OIDC SSO is configured with the `OPSDECK_OIDC_*` (or
+  `OPSDECK_KEYCLOAK_*`) variables in `.env`; see
+  [Keycloak / OIDC setup](#keycloak--oidc-setup).
+- Set `OPSDECK_COOKIE_SECURE=1` when serving over HTTPS (also recommended when
+  using Keycloak so the OIDC state and session cookies are Secure).
 - SSH-agent forwarding is optional: uncomment the `SSH_AUTH_SOCK` volume in
   `docker-compose.yml` and export the variable.
 - In-memory SSH/sudo passwords still disappear on container restart; sessions

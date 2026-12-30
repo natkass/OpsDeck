@@ -59,6 +59,9 @@ const state = {
     permissionsCatalog: [],
     devOtp: false,
     smtpConfigured: false,
+    oidcEnabled: false,
+    oidcLoginUrl: '',
+    oidcButtonLabel: 'Sign in with Keycloak',
     panel: null,
     pendingEmail: '',
     pendingPurpose: 'login',
@@ -323,6 +326,8 @@ const els = {
   loginPassword: $('loginPassword'),
   loginError: $('loginError'),
   loginSubmitBtn: $('loginSubmitBtn'),
+  oidcLoginBlock: $('oidcLoginBlock'),
+  oidcLoginBtn: $('oidcLoginBtn'),
   goSignupBtn: $('goSignupBtn'),
   loginOtpPanel: $('loginOtpPanel'),
   loginOtpEmail: $('loginOtpEmail'),
@@ -4165,10 +4170,23 @@ function showOtpNotice(purpose, data, email) {
   el.classList.remove('hidden');
 }
 
+function updateOidcLoginUI() {
+  const enabled = !!state.auth.oidcEnabled;
+  if (els.oidcLoginBlock) els.oidcLoginBlock.classList.toggle('hidden', !enabled);
+  if (els.oidcLoginBtn) {
+    els.oidcLoginBtn.textContent = state.auth.oidcButtonLabel || 'Sign in with Keycloak';
+    els.oidcLoginBtn.href = state.auth.oidcLoginUrl || '/api/auth/oidc/start';
+  }
+}
+
 function syncAuthFromStatus(data) {
   state.auth.setupRequired = !!data.setup_required;
   state.auth.devOtp = !!data.dev_otp;
   state.auth.smtpConfigured = !!data.smtp_configured;
+  state.auth.oidcEnabled = !!data.oidc_enabled;
+  state.auth.oidcLoginUrl = data.oidc_login_url || '';
+  state.auth.oidcButtonLabel = data.oidc_button_label || 'Sign in with Keycloak';
+  updateOidcLoginUI();
   if (Array.isArray(data.permissions_catalog) && data.permissions_catalog.length) {
     state.auth.permissionsCatalog = data.permissions_catalog;
   }
@@ -4587,7 +4605,11 @@ function openAccountModal() {
     <b>${esc(u.name || u.email)}</b>
     <span class="admin-chip">${esc(u.email)}</span>
     <span class="tag">${esc(u.role ? u.role.name : 'No role')}</span>
-    <span class="tag ${u.all_servers ? 'ok' : ''}">${u.all_servers ? 'All servers' : `${(u.allowed_servers || []).length} server(s)`}</span>`;
+    <span class="tag ${u.all_servers ? 'ok' : ''}">${u.all_servers ? 'All servers' : `${(u.allowed_servers || []).length} server(s)`}</span>
+    ${u.auth_provider === 'oidc' ? '<span class="tag">Keycloak / OIDC</span>' : ''}`;
+  if (els.accountPasswordForm) {
+    els.accountPasswordForm.classList.toggle('hidden', u.has_password === false);
+  }
   state.accountKeys.draft = accountInitialKeyEntries(u);
   state.accountKeys.original = state.accountKeys.draft.map((item) => ({ ...item }));
   renderAccountKeys();
@@ -5061,6 +5083,7 @@ function renderUsersTabHtml() {
         </div>
         <div class="admin-card-meta">
           ${statusPill(u.status)}
+          ${u.auth_provider === 'oidc' ? '<span class="tag">Keycloak / OIDC</span>' : ''}
           ${u.must_change_password ? '<span class="tag bad">password change required</span>' : ''}
         </div>
       </div>
@@ -5992,6 +6015,31 @@ function bindAuthEvents() {
   });
 }
 
+function consumeOidcReturn() {
+  let params;
+  try {
+    params = new URLSearchParams(window.location.search || '');
+  } catch {
+    return;
+  }
+  const err = params.get('oidc_error');
+  if (!err) return;
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('oidc_error');
+    window.history.replaceState({}, '', url.pathname + (url.search || '') + (url.hash || ''));
+  } catch {}
+  if (state.auth.setupRequired) {
+    showAuth('setup');
+    if (els.setupError) els.setupError.textContent = err;
+  } else if (!state.auth.authenticated) {
+    showAuth('login');
+    if (els.loginError) els.loginError.textContent = err;
+  } else {
+    toast(err, true);
+  }
+}
+
 async function boot() {
   bindEvents();
   bindAuthEvents();
@@ -6001,6 +6049,7 @@ async function boot() {
     showAuth('login');
     if (els.loginError) els.loginError.textContent = err.message;
   }
+  consumeOidcReturn();
 }
 
 window.addEventListener('hashchange', () => {

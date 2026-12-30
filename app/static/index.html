@@ -48,6 +48,10 @@
           <div id="loginError" class="status-line err"></div>
           <button id="loginSubmitBtn" class="btn btn-primary btn-block" type="submit">Continue</button>
         </form>
+        <div id="oidcLoginBlock" class="auth-oidc hidden">
+          <div class="auth-divider"><span>or</span></div>
+          <a id="oidcLoginBtn" class="btn btn-block auth-oidc-btn" href="/api/auth/oidc/start">Sign in with Keycloak</a>
+        </div>
         <div class="auth-switch">New here? <button id="goSignupBtn" class="link-btn" type="button">Create an account</button></div>
       </section>
 

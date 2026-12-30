@@ -17,6 +17,9 @@ import smtplib
 import sqlite3
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -26,8 +29,53 @@ ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = ROOT / "inventory" / "auth.sqlite3"
 SETTINGS_PATH = ROOT / "inventory" / "auth_settings.yaml"
 
+
+def load_dotenv(path: Path | None = None) -> None:
+    """Load simple KEY=VALUE pairs from a local .env file without overriding
+    variables that are already present in the process environment."""
+    target = path or (ROOT / ".env")
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
+            quote = value[0]
+            value = value[1:-1]
+            if quote == '"':
+                value = (
+                    value.replace("\\n", "\n")
+                    .replace("\\r", "\r")
+                    .replace("\\t", "\t")
+                    .replace('\\"', '"')
+                    .replace("\\\\", "\\")
+                )
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        if key not in os.environ:
+            os.environ[key] = value
+
+
+load_dotenv()
+
 SESSION_COOKIE = "opsdeck_session"
+OIDC_STATE_COOKIE = "opsdeck_oidc_state"
 SESSION_TTL = 7 * 24 * 3600
+OIDC_STATE_TTL = 10 * 60
+OIDC_DISCOVERY_TTL = 5 * 60
+OIDC_JWKS_TTL = 5 * 60
 OTP_TTL = 10 * 60
 OTP_MAX_ATTEMPTS = 5
 OTP_RESEND_COOLDOWN = 20
@@ -94,6 +142,21 @@ SMTP_ENV = {
 }
 
 
+OIDC_DEFAULT_BUTTON = "Sign in with Keycloak"
+OIDC_TRUTHY = {"1", "true", "yes", "on"}
+OIDC_RSA_ALGS = {
+    "RS256": ("sha256", "3031300d060960864801650304020105000420"),
+    "RS384": ("sha384", "3041300d060960864801650304020205000430"),
+    "RS512": ("sha512", "3051300d060960864801650304020305000440"),
+}
+_oidc_lock = threading.Lock()
+_oidc_states: dict[str, dict] = {}
+_oidc_discovery_lock = threading.Lock()
+_oidc_discovery_cache: dict[str, tuple[float, dict]] = {}
+_oidc_jwks_lock = threading.Lock()
+_oidc_jwks_cache: dict[str, tuple[float, dict]] = {}
+
+
 class AuthError(Exception):
     def __init__(self, message: str, status: int = 400):
         super().__init__(message)
@@ -135,6 +198,8 @@ CREATE TABLE IF NOT EXISTS users (
   email_verified INTEGER NOT NULL DEFAULT 0,
   must_change_password INTEGER NOT NULL DEFAULT 0,
   desktop_notifications INTEGER NOT NULL DEFAULT 0,
+  oidc_issuer TEXT NOT NULL DEFAULT '',
+  oidc_subject TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   last_login_at INTEGER
 );
@@ -193,6 +258,17 @@ def ensure_db() -> None:
                 conn.execute(
                     "ALTER TABLE users ADD COLUMN ssh_key_labels TEXT NOT NULL DEFAULT '[]'"
                 )
+            if "oidc_issuer" not in cols:
+                conn.execute(
+                    "ALTER TABLE users ADD COLUMN oidc_issuer TEXT NOT NULL DEFAULT ''"
+                )
+            if "oidc_subject" not in cols:
+                conn.execute(
+                    "ALTER TABLE users ADD COLUMN oidc_subject TEXT NOT NULL DEFAULT ''"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_users_oidc ON users (oidc_issuer, oidc_subject)"
+            )
             now = int(time.time())
             roles = conn.execute("SELECT COUNT(*) AS c FROM roles").fetchone()["c"]
             if roles == 0:
@@ -789,6 +865,7 @@ def _serialize_user(conn: sqlite3.Connection, row: sqlite3.Row, include_keys: bo
         "email_verified": bool(row["email_verified"]),
         "must_change_password": bool(row["must_change_password"]),
         "has_password": bool(row["password_hash"]),
+        "auth_provider": "oidc" if (row["oidc_subject"] or "") else "local",
         "role": (
             {"id": role_row["id"], "name": role_row["name"]}
             if role_row is not None
@@ -1004,6 +1081,8 @@ def login_start(data: dict, ip: str | None = None) -> dict:
         row = _get_user_row_by_email(conn, email)
         if not row or not verify_password(password, row["password_hash"]):
             _record_login_failure(key)
+            if row and not row["password_hash"] and row["oidc_subject"]:
+                raise AuthError("This account signs in through Keycloak. Use the Keycloak sign-in button.", 401)
             raise AuthError("Invalid email or password", 401)
         if row["status"] == "disabled":
             raise AuthError("This account has been disabled", 403)
@@ -1043,6 +1122,511 @@ def login_verify(data: dict, ip: str | None = None, user_agent: str | None = Non
         return {"user": user, "token": token}
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------- Keycloak / OIDC SSO
+
+def _oidc_bool_env(name: str, default: bool | None = None) -> bool | None:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() in OIDC_TRUTHY
+
+
+def _oidc_env(*names: str) -> str:
+    for name in names:
+        value = os.environ.get(name)
+        if value is not None and value.strip() != "":
+            return value.strip()
+    return ""
+
+
+def oidc_config() -> dict:
+    issuer = _oidc_env("OPSDECK_OIDC_ISSUER").rstrip("/")
+    if not issuer:
+        keycloak_url = _oidc_env("OPSDECK_KEYCLOAK_URL", "OPSDECK_KEYCLOAK_BASE_URL").rstrip("/")
+        keycloak_realm = _oidc_env("OPSDECK_KEYCLOAK_REALM").strip("/")
+        if keycloak_url and keycloak_realm:
+            issuer = f"{keycloak_url}/realms/{keycloak_realm}"
+    client_id = _oidc_env("OPSDECK_OIDC_CLIENT_ID", "OPSDECK_KEYCLOAK_CLIENT_ID")
+    client_secret = _oidc_env("OPSDECK_OIDC_CLIENT_SECRET", "OPSDECK_KEYCLOAK_CLIENT_SECRET")
+    redirect_uri = _oidc_env("OPSDECK_OIDC_REDIRECT_URI")
+    public_url = _oidc_env("OPSDECK_PUBLIC_URL").rstrip("/")
+    if not public_url:
+        try:
+            public_url = str(load_smtp_settings().get("public_url") or "").strip().rstrip("/")
+        except Exception:
+            public_url = ""
+    scopes_raw = _oidc_env("OPSDECK_OIDC_SCOPES")
+    scopes = scopes_raw or "openid profile email"
+    scope_list = [part for part in scopes.split() if part]
+    if "openid" not in scope_list:
+        scope_list.insert(0, "openid")
+    enabled_flag = _oidc_bool_env("OPSDECK_OIDC_ENABLED", None)
+    configured = bool(issuer and client_id)
+    enabled = configured if enabled_flag is None else bool(enabled_flag and configured)
+    auto_provision = _oidc_bool_env("OPSDECK_OIDC_AUTO_PROVISION", True)
+    require_verified = _oidc_bool_env("OPSDECK_OIDC_REQUIRE_VERIFIED_EMAIL", True)
+    return {
+        "enabled": enabled,
+        "configured": configured,
+        "issuer": issuer,
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "redirect_uri": redirect_uri,
+        "public_url": public_url,
+        "scopes": " ".join(scope_list),
+        "button_label": _oidc_env("OPSDECK_OIDC_BUTTON_LABEL") or OIDC_DEFAULT_BUTTON,
+        "auto_provision": bool(auto_provision),
+        "require_verified_email": bool(require_verified),
+        "default_role": _oidc_env("OPSDECK_OIDC_DEFAULT_ROLE"),
+    }
+
+
+def oidc_public_status() -> dict:
+    cfg = oidc_config()
+    return {
+        "oidc_enabled": cfg["enabled"],
+        "oidc_login_url": "/api/auth/oidc/start" if cfg["enabled"] else "",
+        "oidc_button_label": cfg["button_label"],
+    }
+
+
+def _oidc_valid_endpoint(url: str | None) -> bool:
+    if not url or not isinstance(url, str):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except Exception:
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
+
+
+def _oidc_http_error_message(exc: Exception) -> str:
+    try:
+        raw = exc.read(4096) if hasattr(exc, "read") else b""
+    except Exception:
+        raw = b""
+    text = raw.decode("utf-8", errors="replace").strip() if raw else ""
+    if text:
+        try:
+            data = json.loads(text)
+            if isinstance(data, dict):
+                msg = data.get("error_description") or data.get("error") or data.get("message")
+                if msg:
+                    return str(msg)[:400]
+        except Exception:
+            pass
+        return text[:400]
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP {exc.code} {exc.reason}".strip()
+    return str(exc)[:400] or "request failed"
+
+
+def _oidc_request_json(url: str, form: dict | None = None,
+                       headers: dict | None = None, timeout: int = 15) -> dict:
+    data = None
+    req_headers = {"Accept": "application/json", "User-Agent": "OpsDeck/1.0"}
+    if headers:
+        req_headers.update(headers)
+    if form is not None:
+        data = urllib.parse.urlencode(form).encode("utf-8")
+        req_headers["Content-Type"] = "application/x-www-form-urlencoded"
+    req = urllib.request.Request(url, data=data, headers=req_headers,
+                                 method="POST" if data is not None else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(2 * 1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        raise AuthError(f"Keycloak request failed: {_oidc_http_error_message(exc)}", 502) from exc
+    except Exception as exc:
+        raise AuthError(f"Could not reach Keycloak: {_oidc_http_error_message(exc)}", 502) from exc
+    try:
+        data_obj = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise AuthError("Keycloak returned an invalid JSON response", 502) from exc
+    if not isinstance(data_obj, dict):
+        raise AuthError("Keycloak returned an unexpected response", 502)
+    return data_obj
+
+
+def _oidc_discover(cfg: dict) -> dict:
+    issuer = cfg["issuer"]
+    if not _oidc_valid_endpoint(issuer):
+        raise AuthError("OPSDECK_OIDC_ISSUER is not a valid http(s) URL", 500)
+    now = time.monotonic()
+    with _oidc_discovery_lock:
+        cached = _oidc_discovery_cache.get(issuer)
+        if cached and (now - cached[0]) < OIDC_DISCOVERY_TTL:
+            return cached[1]
+    doc = _oidc_request_json(issuer + "/.well-known/openid-configuration")
+    returned_issuer = str(doc.get("issuer") or "").strip().rstrip("/")
+    if returned_issuer and returned_issuer != issuer:
+        raise AuthError("Keycloak discovery issuer did not match OPSDECK_OIDC_ISSUER", 502)
+    if not _oidc_valid_endpoint(doc.get("authorization_endpoint")):
+        raise AuthError("Keycloak discovery is missing a valid authorization_endpoint", 502)
+    if not _oidc_valid_endpoint(doc.get("token_endpoint")):
+        raise AuthError("Keycloak discovery is missing a valid token_endpoint", 502)
+    for key in ("userinfo_endpoint", "end_session_endpoint", "jwks_uri"):
+        if doc.get(key) and not _oidc_valid_endpoint(doc.get(key)):
+            raise AuthError(f"Keycloak discovery returned an invalid {key}", 502)
+    with _oidc_discovery_lock:
+        _oidc_discovery_cache[issuer] = (now, doc)
+    return doc
+
+
+def oidc_prepare_login(redirect_uri: str) -> tuple[str, str]:
+    cfg = oidc_config()
+    if not cfg["enabled"]:
+        raise AuthError("Keycloak sign-in is not configured on this server.", 404)
+    if not _oidc_valid_endpoint(redirect_uri):
+        raise AuthError("The OIDC redirect URI is not valid.", 500)
+    doc = _oidc_discover(cfg)
+    authorization_endpoint = str(doc["authorization_endpoint"])
+    state = secrets.token_urlsafe(32)
+    nonce = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode("ascii")).digest()
+    ).decode("ascii").rstrip("=")
+    now = time.time()
+    with _oidc_lock:
+        expired = [key for key, value in _oidc_states.items()
+                   if now - float(value.get("created_at") or 0) > OIDC_STATE_TTL]
+        for key in expired:
+            _oidc_states.pop(key, None)
+        if len(_oidc_states) >= 1000:
+            oldest = min(_oidc_states.items(), key=lambda item: item[1]["created_at"])[0]
+            _oidc_states.pop(oldest, None)
+        _oidc_states[state] = {
+            "nonce": nonce,
+            "verifier": verifier,
+            "redirect_uri": redirect_uri,
+            "issuer": cfg["issuer"],
+            "created_at": now,
+        }
+    params = {
+        "response_type": "code",
+        "client_id": cfg["client_id"],
+        "redirect_uri": redirect_uri,
+        "scope": cfg["scopes"],
+        "state": state,
+        "nonce": nonce,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    }
+    parts = urllib.parse.urlsplit(authorization_endpoint)
+    query = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    query.extend(params.items())
+    url = urllib.parse.urlunsplit((
+        parts.scheme, parts.netloc, parts.path,
+        urllib.parse.urlencode(query), parts.fragment,
+    ))
+    return state, url
+
+
+def oidc_consume_state(state: str) -> dict:
+    now = time.time()
+    with _oidc_lock:
+        record = _oidc_states.pop(state, None)
+        expired = [key for key, value in _oidc_states.items()
+                   if now - float(value.get("created_at") or 0) > OIDC_STATE_TTL]
+        for key in expired:
+            _oidc_states.pop(key, None)
+    if not record or (now - float(record.get("created_at") or 0)) > OIDC_STATE_TTL:
+        raise AuthError("Keycloak sign-in expired. Please try again.", 400)
+    return record
+
+
+def _oidc_b64url_decode(segment: str) -> bytes:
+    if not isinstance(segment, str) or not re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", segment):
+        raise ValueError("invalid base64url segment")
+    return base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+
+
+def _oidc_fetch_jwks(jwks_uri: str, force: bool = False) -> dict:
+    now = time.monotonic()
+    with _oidc_jwks_lock:
+        cached = _oidc_jwks_cache.get(jwks_uri)
+        if not force and cached and (now - cached[0]) < OIDC_JWKS_TTL:
+            return cached[1]
+    doc = _oidc_request_json(jwks_uri)
+    keys = doc.get("keys")
+    if not isinstance(keys, list):
+        raise AuthError("Keycloak signing keys response is invalid", 502)
+    with _oidc_jwks_lock:
+        _oidc_jwks_cache[jwks_uri] = (now, doc)
+    return doc
+
+
+def _oidc_verify_rsa_signature(signing_input: bytes, signature: bytes,
+                               jwk: dict, alg: str) -> bool:
+    if alg not in OIDC_RSA_ALGS:
+        return False
+    hash_name, digest_prefix_hex = OIDC_RSA_ALGS[alg]
+    try:
+        n_raw = jwk.get("n")
+        e_raw = jwk.get("e")
+        if not isinstance(n_raw, str) or not isinstance(e_raw, str):
+            return False
+        n = int.from_bytes(_oidc_b64url_decode(n_raw), "big")
+        e = int.from_bytes(_oidc_b64url_decode(e_raw), "big")
+        sig_int = int.from_bytes(signature, "big")
+        if n <= 0 or e <= 0 or sig_int >= n:
+            return False
+        size = (n.bit_length() + 7) // 8
+        em = pow(sig_int, e, n).to_bytes(size, "big")
+        digest = hashlib.new(hash_name, signing_input).digest()
+        digest_info = bytes.fromhex(digest_prefix_hex) + digest
+        padding_len = size - len(digest_info) - 3
+        if padding_len < 8:
+            return False
+        expected = b"\x00\x01" + (b"\xff" * padding_len) + b"\x00" + digest_info
+        return hmac.compare_digest(em, expected)
+    except Exception:
+        return False
+
+
+def _oidc_verify_id_token_signature(token: str, doc: dict) -> None:
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise AuthError("Keycloak returned an invalid ID token.", 502)
+    try:
+        header = json.loads(_oidc_b64url_decode(parts[0]).decode("utf-8"))
+        signature = _oidc_b64url_decode(parts[2])
+    except Exception as exc:
+        raise AuthError("Keycloak returned an invalid ID token.", 502) from exc
+    if not isinstance(header, dict):
+        raise AuthError("Keycloak returned an invalid ID token.", 502)
+    alg = str(header.get("alg") or "")
+    if alg not in OIDC_RSA_ALGS:
+        raise AuthError(f"Unsupported Keycloak ID token signature algorithm: {alg or 'none'}", 502)
+    jwks_uri = str(doc.get("jwks_uri") or "")
+    if not _oidc_valid_endpoint(jwks_uri):
+        raise AuthError("Keycloak discovery is missing a valid jwks_uri", 502)
+    kid = str(header.get("kid") or "")
+    signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
+
+    def try_keys(jwks: dict) -> bool:
+        for jwk in jwks.get("keys") or []:
+            if not isinstance(jwk, dict) or jwk.get("kty") != "RSA":
+                continue
+            if kid and str(jwk.get("kid") or "") != kid:
+                continue
+            if jwk.get("use") not in (None, "", "sig"):
+                continue
+            if _oidc_verify_rsa_signature(signing_input, signature, jwk, alg):
+                return True
+        return False
+
+    jwks = _oidc_fetch_jwks(jwks_uri)
+    if try_keys(jwks):
+        return
+    # Keycloak can rotate signing keys; refresh once before rejecting.
+    jwks = _oidc_fetch_jwks(jwks_uri, force=True)
+    if try_keys(jwks):
+        return
+    raise AuthError("Keycloak ID token signature verification failed.", 502)
+
+
+def _oidc_jwt_claims(token: str) -> dict:
+    parts = token.split(".")
+    if len(parts) < 2:
+        raise AuthError("Keycloak returned an invalid ID token.", 502)
+    payload = parts[1]
+    try:
+        raw = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        claims = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise AuthError("Keycloak returned an invalid ID token.", 502) from exc
+    if not isinstance(claims, dict):
+        raise AuthError("Keycloak returned an invalid ID token.", 502)
+    return claims
+
+
+def _oidc_claim_true(value) -> bool:
+    if value is True:
+        return True
+    if value is None or value is False:
+        return False
+    return str(value).strip().lower() in ("true", "1", "yes")
+
+
+def _oidc_login_with_profile(profile: dict, cfg: dict,
+                             ip: str | None = None, user_agent: str | None = None) -> dict:
+    ensure_db()
+    subject = str(profile.get("sub") or "").strip()
+    if not subject:
+        raise AuthError("Keycloak did not return a stable user id (sub).", 403)
+    if len(subject) > 255:
+        raise AuthError("Keycloak returned an invalid user id.", 403)
+    email_verified = _oidc_claim_true(profile.get("email_verified"))
+    if cfg.get("require_verified_email", True) and not email_verified:
+        raise AuthError(
+            "Your Keycloak email address is not verified. Verify it in Keycloak, "
+            "or set OPSDECK_OIDC_REQUIRE_VERIFIED_EMAIL=0 in .env to allow it.",
+            403,
+        )
+    raw_email = str(profile.get("email") or "").strip()
+    if not raw_email:
+        raise AuthError("Keycloak did not return an email address. Check the client scopes/mappers (email).", 403)
+    email = normalize_email(raw_email)
+    raw_name = str(
+        profile.get("name") or profile.get("preferred_username") or email.split("@", 1)[0]
+    ).replace("\r", " ").replace("\n", " ").strip()[:120] or email
+    issuer = cfg["issuer"]
+    conn = _connect()
+    uid: int
+    created = False
+    try:
+        row = conn.execute(
+            "SELECT * FROM users WHERE oidc_issuer=? AND oidc_subject=?",
+            (issuer, subject),
+        ).fetchone()
+        if not row:
+            row = _get_user_row_by_email(conn, email)
+        if row:
+            uid = int(row["id"])
+            clash = _get_user_row_by_email(conn, email)
+            if clash and int(clash["id"]) != uid:
+                raise AuthError("Another OpsDeck account already uses this email address.", 409)
+            updates = ["oidc_issuer=?", "oidc_subject=?", "must_change_password=0"]
+            params: list = [issuer, subject]
+            if email_verified:
+                updates.append("email_verified=1")
+            if email != row["email"]:
+                updates.append("email=?")
+                params.append(email)
+            if raw_name and raw_name != row["name"]:
+                updates.append("name=?")
+                params.append(raw_name)
+            with conn:
+                conn.execute(
+                    f"UPDATE users SET {', '.join(updates)} WHERE id=?",
+                    [*params, uid],
+                )
+        else:
+            existing_count = int(conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"])
+            if existing_count == 0:
+                raise AuthError(
+                    "Complete the initial OpsDeck administrator setup before signing in with Keycloak.",
+                    403,
+                )
+            if not cfg["auto_provision"]:
+                raise AuthError(
+                    "No OpsDeck account is linked to this Keycloak identity. Ask an administrator to create one for this email.",
+                    403,
+                )
+            role_id = None
+            status = "pending_approval"
+            if cfg["default_role"]:
+                role = conn.execute(
+                    "SELECT * FROM roles WHERE name=? COLLATE NOCASE",
+                    (cfg["default_role"],),
+                ).fetchone()
+                if not role:
+                    raise AuthError(
+                        f"Keycloak auto-provisioning is configured with unknown role {cfg['default_role']!r}. Check OPSDECK_OIDC_DEFAULT_ROLE.",
+                        500,
+                    )
+                role_id = int(role["id"])
+                status = "active"
+            with conn:
+                cur = conn.execute(
+                    "INSERT INTO users (email, name, password_hash, ssh_keys, ssh_key_labels, role_id, status, email_verified, must_change_password, oidc_issuer, oidc_subject, created_at) "
+                    "VALUES (?, ?, NULL, '[]', '[]', ?, ?, ?, 0, ?, ?, ?)",
+                    (email, raw_name, role_id, status, 1 if email_verified else 0, issuer, subject, _now()),
+                )
+                uid = int(cur.lastrowid)
+            created = True
+            log_event(
+                {"id": uid, "email": email},
+                "user.oidc_provision",
+                email,
+                f"status={status} role_id={role_id} issuer={issuer}",
+            )
+        fresh = _get_user_row(conn, uid)
+        if not fresh:
+            raise AuthError("Account not found", 404)
+        if fresh["status"] == "disabled":
+            raise AuthError("This account has been disabled", 403)
+        if fresh["status"] != "active":
+            raise AuthError("Your account is awaiting administrator approval", 403)
+        with conn:
+            conn.execute("UPDATE users SET last_login_at=? WHERE id=?", (_now(), uid))
+        user = _serialize_user(conn, _get_user_row(conn, uid), include_keys=True)
+    finally:
+        conn.close()
+    token = create_session(uid, ip, user_agent)
+    log_event(
+        {"id": uid, "email": user["email"]},
+        "user.login",
+        user["email"],
+        f"provider=oidc issuer={issuer}" + (" provisioned=1" if created else ""),
+    )
+    return {"user": user, "token": token}
+
+
+def oidc_complete_login(code: str, state_record: dict,
+                        ip: str | None = None, user_agent: str | None = None) -> dict:
+    cfg = oidc_config()
+    if not cfg["enabled"]:
+        raise AuthError("Keycloak sign-in is not configured on this server.", 404)
+    if state_record.get("issuer") and state_record["issuer"] != cfg["issuer"]:
+        raise AuthError("Keycloak configuration changed during sign-in. Please try again.", 400)
+    doc = _oidc_discover(cfg)
+    form = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": str(state_record.get("redirect_uri") or ""),
+        "client_id": cfg["client_id"],
+        "code_verifier": str(state_record.get("verifier") or ""),
+    }
+    if cfg["client_secret"]:
+        form["client_secret"] = cfg["client_secret"]
+    tokens = _oidc_request_json(str(doc["token_endpoint"]), form=form)
+    if tokens.get("error"):
+        detail = tokens.get("error_description") or tokens.get("error")
+        raise AuthError(f"Keycloak token exchange failed: {detail}", 502)
+    access_token = str(tokens.get("access_token") or "")
+    id_token = str(tokens.get("id_token") or "")
+    if not access_token or not id_token:
+        raise AuthError("Keycloak did not return access_token and id_token.", 502)
+    _oidc_verify_id_token_signature(id_token, doc)
+    id_claims = _oidc_jwt_claims(id_token)
+    token_issuer = str(id_claims.get("iss") or "").strip().rstrip("/")
+    if token_issuer != cfg["issuer"]:
+        raise AuthError("Keycloak ID token issuer did not match configuration.", 502)
+    aud = id_claims.get("aud")
+    audiences = [aud] if isinstance(aud, str) else (aud if isinstance(aud, list) else [])
+    azp = str(id_claims.get("azp") or "")
+    if cfg["client_id"] not in [str(x) for x in audiences] and azp != cfg["client_id"]:
+        raise AuthError("Keycloak ID token audience did not match this client.", 502)
+    expected_nonce = str(state_record.get("nonce") or "")
+    supplied_nonce = str(id_claims.get("nonce") or "")
+    if not expected_nonce or not hmac.compare_digest(expected_nonce, supplied_nonce):
+        raise AuthError("Keycloak sign-in nonce did not match. Please try again.", 400)
+    exp = id_claims.get("exp")
+    if not isinstance(exp, (int, float)) or exp < (time.time() - 60):
+        raise AuthError("Keycloak sign-in token has expired. Please try again.", 400)
+    iat = id_claims.get("iat")
+    if isinstance(iat, (int, float)) and iat > (time.time() + 300):
+        raise AuthError("Keycloak ID token issue time is in the future.", 400)
+    profile = dict(id_claims)
+    userinfo_url = str(doc.get("userinfo_endpoint") or "")
+    if userinfo_url:
+        info = _oidc_request_json(
+            userinfo_url,
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        id_sub = str(id_claims.get("sub") or "")
+        info_sub = str(info.get("sub") or "")
+        if id_sub and info_sub and id_sub != info_sub:
+            raise AuthError("Keycloak returned inconsistent user identity data.", 502)
+        for key, value in info.items():
+            if value is not None and value != "":
+                profile[key] = value
+    return _oidc_login_with_profile(profile, cfg, ip, user_agent)
 
 
 def resend_otp(data: dict) -> dict:
@@ -1170,6 +1754,7 @@ def auth_status(token: str | None = None) -> dict:
         "user": user,
         "smtp_configured": smtp_configured(),
         "dev_otp": dev_otp_enabled(),
+        **oidc_public_status(),
     }
 
 
