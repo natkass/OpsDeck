@@ -108,6 +108,8 @@ function applyTheme(theme, options = {}) {
       localStorage.setItem(THEME_KEY, next);
     } catch {}
   }
+  const meta = typeof document !== 'undefined' && document.getElementById ? document.getElementById('themeColor') : null;
+  if (meta) meta.setAttribute('content', next === 'light' ? '#f4f6f9' : '#0a101c');
   updateThemeUI();
   if (typeof renderCharts === 'function' && typeof state !== 'undefined' && state.selected) {
     renderCharts();
@@ -1638,7 +1640,7 @@ function rememberCommand(cmd) {
 
 function writeOutput(text, failed = false) {
   els.output.textContent = text;
-  els.output.style.borderColor = failed ? 'rgba(248, 113, 113, 0.35)' : '';
+  els.output.classList.toggle('has-error', !!failed);
 }
 
 async function runCommand(rawCmd) {
@@ -3401,7 +3403,7 @@ function selectWorkload(key) {
 
 function writeWlOutput(text, failed = false) {
   els.wlOutput.textContent = text;
-  els.wlOutput.style.borderColor = failed ? 'rgba(248, 113, 113, 0.35)' : '';
+  els.wlOutput.classList.toggle('has-error', !!failed);
 }
 
 function renderWorkloadDetail() {
@@ -3624,7 +3626,7 @@ function showWorkloadActionResult(text, failed = false) {
   if (!els.workloadActionResult) return;
   els.workloadActionResult.classList.remove('hidden');
   els.workloadActionResult.textContent = text;
-  els.workloadActionResult.style.borderColor = failed ? 'rgba(248, 113, 113, 0.35)' : '';
+  els.workloadActionResult.classList.toggle('has-error', !!failed);
 }
 
 async function runWorkloadAction(kind, action, extra = {}) {
@@ -4042,7 +4044,17 @@ function bindEvents() {
     else if (!els.logModal.classList.contains('hidden')) closeLogModal();
     else if (!els.alertModal.classList.contains('hidden')) closeAlertModal();
     else if (!els.addModal.classList.contains('hidden')) closeAddModal();
+    else if (els.accountModal && !els.accountModal.classList.contains('hidden')) closeAccountModal();
+    else if (els.adminModal && !els.adminModal.classList.contains('hidden')) closeAdminModal();
   });
+
+  const mainScroller = document.querySelector('.main');
+  const topbar = document.querySelector('.topbar');
+  if (mainScroller && topbar) {
+    const syncTopbar = () => topbar.classList.toggle('is-stuck', mainScroller.scrollTop > 8);
+    mainScroller.addEventListener('scroll', syncTopbar, { passive: true });
+    syncTopbar();
+  }
 
   els.autoRefresh.addEventListener('change', () => {
     toast(els.autoRefresh.checked ? 'Auto-refresh enabled (30s)' : 'Auto-refresh paused');
