@@ -210,6 +210,12 @@ CREATE TABLE IF NOT EXISTS user_servers (
   granted_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, server_id)
 );
+CREATE TABLE IF NOT EXISTS user_key_servers (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  server_id TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, server_id)
+);
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -2175,6 +2181,8 @@ def rename_server_access(old_id: str, new_id: str) -> None:
         with conn:
             conn.execute("UPDATE OR IGNORE user_servers SET server_id=? WHERE server_id=?", (new_id, old_id))
             conn.execute("DELETE FROM user_servers WHERE server_id=?", (old_id,))
+            conn.execute("UPDATE OR IGNORE user_key_servers SET server_id=? WHERE server_id=?", (new_id, old_id))
+            conn.execute("DELETE FROM user_key_servers WHERE server_id=?", (old_id,))
     finally:
         conn.close()
 
@@ -2191,6 +2199,48 @@ def get_user_keys(user_id: int) -> list[str]:
         except Exception:
             keys = []
         return [k for k in keys if isinstance(k, str)] if isinstance(keys, list) else []
+    finally:
+        conn.close()
+
+
+def record_user_key_servers(user_id: int, server_ids) -> None:
+    """Remember every server where a user's keys have been provisioned so
+    later key/user deletions can revoke those keys even after access changes."""
+    uid = int(user_id)
+    clean: list[str] = []
+    for raw in server_ids or []:
+        sid = str(raw or "").strip()
+        if sid and sid not in clean:
+            clean.append(sid)
+    if not clean:
+        return
+    ensure_db()
+    conn = _connect()
+    try:
+        with conn:
+            if not _get_user_row(conn, uid):
+                return
+            now = _now()
+            for sid in clean:
+                conn.execute(
+                    "INSERT INTO user_key_servers (user_id, server_id, updated_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT(user_id, server_id) DO UPDATE SET updated_at=excluded.updated_at",
+                    (uid, sid[:200], now),
+                )
+    finally:
+        conn.close()
+
+
+def get_user_key_servers(user_id: int) -> list[str]:
+    """Return all inventory server IDs this user's keys were provisioned to."""
+    ensure_db()
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT server_id FROM user_key_servers WHERE user_id=? ORDER BY server_id COLLATE NOCASE",
+            (int(user_id),),
+        ).fetchall()
+        return [str(r["server_id"]) for r in rows if r["server_id"]]
     finally:
         conn.close()
 

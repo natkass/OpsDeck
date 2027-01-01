@@ -2948,6 +2948,11 @@ def provision_user_keys(user_id: int, server_ids, actor: dict | None = None) -> 
             targets.append(sid)
     out: list[dict] = []
     actor_email = (actor or {}).get("email") or "system"
+    if keys:
+        try:
+            auth.record_user_key_servers(uid, [sid for sid in targets if sid in servers_by_id])
+        except Exception:
+            pass
     for sid in targets:
         if sid not in servers_by_id:
             _provision_set(uid, sid, {
@@ -3005,6 +3010,7 @@ def _remove_provision_state(user_id: int, server_id: str | None = None) -> None:
 # ---- SSH key removal when access is revoked ----
 _revoke_lock = threading.Lock()
 _revoke_state: dict[tuple[int, str], dict] = {}
+_revoke_keys: dict[tuple[int, str], list[str]] = {}
 _revoke_semaphore = threading.Semaphore(4)
 
 
@@ -3020,6 +3026,27 @@ def _revoke_set(uid: int, sid: str, state: dict) -> None:
 def _revoke_get(uid: int, sid: str) -> dict:
     with _revoke_lock:
         return dict(_revoke_state.get((int(uid), str(sid))) or {})
+
+
+def _remember_revoke_keys(uid: int, sid: str, keys: list[str]) -> None:
+    with _revoke_lock:
+        _revoke_keys[(int(uid), str(sid))] = list(keys)
+
+
+def _revoke_keys_for(uid: int, sid: str | None = None) -> list[str]:
+    """Public keys involved in a pending/failed revocation. Kept out of the
+    admin JSON payloads so admins never see raw key material."""
+    with _revoke_lock:
+        if sid is not None:
+            return list(_revoke_keys.get((int(uid), str(sid))) or [])
+        out: list[str] = []
+        for (u, _sid), keys in _revoke_keys.items():
+            if u != int(uid):
+                continue
+            for key in keys:
+                if key not in out:
+                    out.append(key)
+        return out
 
 
 def revocations_for_user(uid: int) -> list[dict]:
@@ -3166,6 +3193,7 @@ def revoke_user_keys(user_id: int, server_ids, actor: dict | None = None,
             })
             out.append(_revoke_get(uid, sid))
             continue
+        _remember_revoke_keys(uid, sid, clean_keys)
         _revoke_set(uid, sid, {
             "status": "queued", "ok": None, "keys_total": len(clean_keys),
             "keys_removed": 0, "keys_kept_shared": 0, "errors": [], "detail": "",
@@ -3281,6 +3309,36 @@ def _user_accessible_server_ids(user: dict | None) -> set[str]:
     if user.get("all_servers"):
         return known
     return {str(sid) for sid in (user.get("allowed_servers") or []) if str(sid) in known}
+
+
+def _user_associated_server_ids(user: dict | None, uid: int | None = None) -> set[str]:
+    """Every inventory server connected to a user's keys: current access,
+    servers their keys were previously provisioned to, and any server with
+    provisioning/revocation state for this user."""
+    if not user and uid is None:
+        return set()
+    try:
+        known = {str(s["id"]) for s in load_servers()}
+    except Exception:
+        known = set()
+    ids = set(_user_accessible_server_ids(user))
+    try:
+        if uid is None and user is not None:
+            uid = int(user.get("id"))
+        elif uid is not None:
+            uid = int(uid)
+    except (TypeError, ValueError):
+        uid = None
+    if uid is not None:
+        try:
+            ids.update(auth.get_user_key_servers(uid))
+        except Exception:
+            pass
+        with _provision_lock:
+            ids.update(sid for (u, sid) in _provision_state if u == uid)
+        with _revoke_lock:
+            ids.update(sid for (u, sid) in _revoke_state if u == uid)
+    return {sid for sid in ids if sid in known}
 
 
 def _role_members_key_snapshot(role_id: int) -> dict[int, dict]:
@@ -3975,6 +4033,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/auth/keys":
                 data = self.read_json()
                 old_keys = auth.get_user_keys(user["id"])
+                associated_before = _user_associated_server_ids(user, user["id"])
                 result = auth.update_own_keys(user["id"], data)
                 new_user = result["user"]
                 new_keys = auth.get_user_keys(user["id"])
@@ -3983,10 +4042,13 @@ class Handler(BaseHTTPRequestHandler):
                 removed_keys = [k for k in old_keys if auth.public_key_core(k) not in new_cores]
                 added_keys = [k for k in new_keys if auth.public_key_core(k) not in old_cores]
                 targets = sorted(_user_accessible_server_ids(new_user))
+                revoke_targets = sorted(
+                    associated_before | _user_associated_server_ids(new_user, user["id"])
+                )
                 prov = provision_user_keys(user["id"], targets, actor=user) if added_keys and targets else []
                 revocations = (
-                    revoke_user_keys(user["id"], targets, actor=user, keys=removed_keys)
-                    if removed_keys and targets
+                    revoke_user_keys(user["id"], revoke_targets, actor=user, keys=removed_keys)
+                    if removed_keys and revoke_targets
                     else []
                 )
                 self.send_json({
@@ -4215,6 +4277,7 @@ class Handler(BaseHTTPRequestHandler):
                 previous_active = bool(previous and previous.get("status") == "active")
                 previous_keys = auth.get_user_keys(uid) if previous else []
                 before_access = _user_accessible_server_ids(previous)
+                previous_associated = _user_associated_server_ids(previous, uid)
                 result = auth.update_user_admin(user, uid, data)
                 updated_user = result["user"]
                 new_keys = auth.get_user_keys(uid)
@@ -4236,7 +4299,9 @@ class Handler(BaseHTTPRequestHandler):
                     # repeating the same removal on every unrelated edit.
                     lost_access = set()
                 else:
-                    lost_access = before_access
+                    # Disabling an active account revokes its keys from every
+                    # server it is associated with, not only current access.
+                    lost_access = set(before_access) | set(previous_associated)
                 targets: set[str] = set(result.get("new_servers") or [])
                 if added_keys and now_active:
                     targets.update(after_access)
@@ -4256,9 +4321,13 @@ class Handler(BaseHTTPRequestHandler):
                     revocations.extend(
                         revoke_user_keys(uid, sorted(lost_access), actor=user, keys=previous_keys)
                     )
-                if now_active and removed_keys and after_access:
+                associated_after = (
+                    previous_associated | _user_associated_server_ids(updated_user, uid)
+                )
+                removed_targets = sorted(associated_after - lost_access)
+                if removed_keys and removed_targets:
                     revocations.extend(
-                        revoke_user_keys(uid, sorted(after_access), actor=user, keys=removed_keys)
+                        revoke_user_keys(uid, removed_targets, actor=user, keys=removed_keys)
                     )
                 prov = provision_user_keys(uid, sorted(targets), actor=user) if targets else []
                 result["provisioning"] = prov
@@ -4277,7 +4346,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("user id is required")
                 previous = auth.get_user_admin(uid)
                 previous_keys = auth.get_user_keys(uid) if previous else []
-                targets = sorted(_user_accessible_server_ids(previous))
+                targets = sorted(_user_associated_server_ids(previous, uid))
                 result = auth.delete_user_admin(user, uid)
                 _remove_provision_state(uid)
                 revocations = (
@@ -4317,17 +4386,18 @@ class Handler(BaseHTTPRequestHandler):
                 if not uid:
                     raise ValueError("user id is required")
                 target_user = auth.get_user_admin(uid)
-                if not target_user:
+                if not target_user and not revocations_for_user(uid):
                     raise auth.AuthError("User not found", 404)
                 if "servers" in data:
                     targets = validate_server_id_list(data.get("servers"))
                 else:
                     targets = _failed_revocation_servers(uid)
-                revocations = (
-                    revoke_user_keys(uid, targets, actor=user, keys=auth.get_user_keys(uid))
-                    if targets
-                    else []
-                )
+                current_keys = auth.get_user_keys(uid) if target_user else []
+                all_stored_keys = _revoke_keys_for(uid)
+                revocations: list[dict] = []
+                for sid in targets:
+                    keys = _revoke_keys_for(uid, sid) or current_keys or all_stored_keys
+                    revocations.extend(revoke_user_keys(uid, [sid], actor=user, keys=keys))
                 self.send_json({"ok": True, "revocations": revocations})
                 return
 

@@ -265,11 +265,18 @@ emails can be delivered.
   account is disabled/deleted, OpsDeck searches `~/.ssh/authorized_keys` on the
   lost servers and removes that
   user's public keys (matching key type + blob, preserving key options/other
-  keys). Keys still assigned to another active user with access to that server
-  are kept. Removal runs in the background and reports per-server status
+  keys). Deleting an individual SSH key also removes just that key from every
+  server the user's keys were ever provisioned to, including servers whose
+  access was removed earlier. OpsDeck remembers those server associations in
+  the auth database, so deleting a key or a user still revokes from all
+  associated servers after a restart or earlier access change, even when
+  another key remains. Keys still assigned to another active user with access
+  to that server are kept. Removal runs in the background and reports
+  per-server status
   (queued/running/removed/not_found/failed/kept_shared) with a **Retry key
-  removal** action for failures. Re-activating a disabled user re-provisions
-  their keys automatically.
+  removal** action for failures; failures after user deletion remain retryable
+  through `POST /api/admin/users/revoke`. Re-activating a disabled user
+  re-provisions their keys automatically.
   SSH public keys are private to their owner: only the signed-in user can read
   their own keys (Account modal, `/api/auth/status`, `/api/auth/keys`). Admin
   endpoints (`/api/admin/users`) expose only `ssh_key_count`/`has_ssh_keys` and
